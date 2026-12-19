@@ -1,4 +1,4 @@
-# Gear Desk
+# Workspace
 
 A desktop app in the gear-screen look (burnt khaki paper, paper page tabs, white paper cards) that holds:
 

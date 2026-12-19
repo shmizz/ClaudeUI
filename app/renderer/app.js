@@ -1,4 +1,4 @@
-/* Gear Desk renderer. Plain DOM, no framework.
+/* Workspace renderer. Plain DOM, no framework.
    Every string from outside (mail, events, Claude output) goes in through
    textContent or the escaped Markdown renderer, never raw innerHTML. */
 (() => {
@@ -270,7 +270,7 @@
   function TitleBar() {
     const name = S.screen === 'settings' ? 'Settings' : (SCREENS.find((x) => x.id === S.screen) || {}).label;
     return h('header', { class: 'tbar' },
-      h('span', { class: 'hd', style: 'font-size:20px' }, 'Gear Desk'),
+      h('span', { class: 'hd', style: 'font-size:20px' }, 'Workspace'),
       h('span', { style: 'color:#7d7b72' }, '/'),
       h('span', { class: 'hd', style: 'font-size:16px;font-weight:500;color:#c9c7bd' }, name),
       h('button', { class: 'srch', type: 'button', onclick: () => openPalette() }, icon('search', 15), 'Search or run a command', h('span', { class: 'kbd' }, 'Ctrl K')),
@@ -1374,7 +1374,7 @@
     busy('snooze', async () => {
       await call('mail:snooze', { threadId: th.id, at, subject: (th.messages[0] && th.messages[0].subject) || '' });
       if (S.mail.label === 'INBOX') { S.mail.items = (S.mail.items || []).filter((x) => x.id !== th.id); S.mail.thread = null; S.mail.open = null; S.mail.sel = null; }
-      toast('Snoozed until ' + fmtWhen(at) + '. It comes back to your inbox then (Gear Desk needs to be running, in the tray is fine).');
+      toast('Snoozed until ' + fmtWhen(at) + '. It comes back to your inbox then (Workspace needs to be running, in the tray is fine).');
       pollUnread();
     });
   }
@@ -1555,7 +1555,7 @@
     busy('send', async () => {
       await call('queue:send', { mail, at, scheduled: true });
       S.compose = null; S.mailTab = 'read'; S.laterOpen = false;
-      toast('Scheduled for ' + fmtWhen(at) + '. Gear Desk sends it then (it must be running, in the tray is fine).');
+      toast('Scheduled for ' + fmtWhen(at) + '. Workspace sends it then (it must be running, in the tray is fine).');
     });
   }
   function saveDraft() {
@@ -1692,7 +1692,7 @@
       src ? h('div', { id: 'map-slot', class: 'mapframe', 'data-src': src }) :
         h('div', { class: 'wcard card', style: 'max-width:760px;margin-top:10px' },
           h('h3', { class: 'hd' }, 'Turn on maps in the app'),
-          h('p', { class: 'prose', style: 'white-space:normal' }, 'Maps inside Gear Desk need a free Google Maps key. Until then, Open in Google Maps below works in your browser.'),
+          h('p', { class: 'prose', style: 'white-space:normal' }, 'Maps inside Workspace need a free Google Maps key. Until then, Open in Google Maps below works in your browser.'),
           h('ol', { class: 'prose', style: 'white-space:normal' },
             h('li', null, 'In the same Google Cloud project you made for Gmail, open APIs & Services > Library and enable "Maps Embed API".'),
             h('li', null, 'Google Maps needs a billing account on the project. The Embed API itself is free and unlimited.'),
@@ -1757,7 +1757,7 @@
     } else if (sec.id === 'google') {
       content = [
         set('Status', S.google.connected ? h('span', { class: 'ok' }, 'Connected as ' + (S.google.email || 'your account')) : S.google.hasClient ? h('span', null, 'Client saved, not signed in') : h('span', { class: 'bad' }, 'Not set up')),
-        S.google.needsReauth ? set('', h('span', { class: 'bad' }, 'Gear Desk now needs two more Google permissions (your calendar list and Gmail settings for signatures and filters). Press "Sign in again" below and tick every box.')) : null,
+        S.google.needsReauth ? set('', h('span', { class: 'bad' }, 'Workspace now needs two more Google permissions (your calendar list and Gmail settings for signatures and filters). Press "Sign in again" below and tick every box.')) : null,
         (S.google.accounts || []).length ? set('Accounts', h('div', { style: 'display:flex;flex-direction:column;gap:6px' },
           S.google.accounts.map((a) => h('div', { style: 'display:flex;gap:6px;align-items:center' },
             h('span', { style: 'flex:1' + (a === S.google.email ? ';color:#e6d27a' : '') }, a + (a === S.google.email ? '  (in use)' : '')),
@@ -1803,16 +1803,16 @@
         h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'New email'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.notifyMail, onchange: (e) => saveSetting({ notifyMail: e.target.checked }) })),
         h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'Event reminders'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.notifyEvents, onchange: (e) => saveSetting({ notifyEvents: e.target.checked }) })),
         set('Remind me', segs([[5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min']], Number(S.settings.remindMinutes), (v) => saveSetting({ remindMinutes: v })), h('span', { class: 'help', style: 'margin-left:8px' }, 'before an event starts')),
-        set('Test', h('button', { class: 'gbtn sm', type: 'button', onclick: () => desk.notify({ title: 'Gear Desk', body: 'Notifications work.' }) }, 'Send a test notification')),
-        h('div', { class: 'help', style: 'margin-top:10px' }, 'Notifications keep coming while Gear Desk sits in the tray (closing the window only hides it). Click one to open that email or event. Mail is checked every 90 seconds for every signed-in account.'),
+        set('Test', h('button', { class: 'gbtn sm', type: 'button', onclick: () => desk.notify({ title: 'Workspace', body: 'Notifications work.' }) }, 'Send a test notification')),
+        h('div', { class: 'help', style: 'margin-top:10px' }, 'Notifications keep coming while Workspace sits in the tray (closing the window only hides it). Click one to open that email or event. Mail is checked every 90 seconds for every signed-in account.'),
       ];
     } else if (sec.id === 'mail') {
       content = MailSettings(set, segs);
     } else if (sec.id === 'app') {
       content = [
         h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'Keep running in the tray when I close the window'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.trayOnClose, onchange: (e) => saveSetting({ trayOnClose: e.target.checked }) })),
-        h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'Start Gear Desk when Windows starts (in the tray)'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.startWithWindows, onchange: (e) => saveSetting({ startWithWindows: e.target.checked }) })),
-        h('div', { class: 'help', style: 'margin-top:10px' }, 'In the tray, Gear Desk keeps checking mail, shows notifications, sends scheduled emails and brings snoozed ones back. Right-click the tray icon to write an email, check mail or quit. If you move the Gear Desk folder, untick and tick "Start" again.'),
+        h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'Start Workspace when Windows starts (in the tray)'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.startWithWindows, onchange: (e) => saveSetting({ startWithWindows: e.target.checked }) })),
+        h('div', { class: 'help', style: 'margin-top:10px' }, 'In the tray, Workspace keeps checking mail, shows notifications, sends scheduled emails and brings snoozed ones back. Right-click the tray icon to write an email, check mail or quit. It\'s on by default. If you move the Workspace folder, open it once from the new place and startup follows.'),
       ];
     } else if (sec.id === 'sounds') {
       content = [
@@ -1828,7 +1828,7 @@
       ];
     } else {
       content = [
-        set('Version', 'Gear Desk 0.3.0'),
+        set('Version', 'Workspace 0.4.0'),
         h('div', { class: 'help', style: 'margin-top:10px' },
           h('div', { class: 'hd', style: 'font-size:18px;color:#ecebe4' }, 'What it can\'t do yet'),
           h('ul', null,
@@ -1836,7 +1836,7 @@
             h('li', null, 'It doesn\'t show your chats from the Claude desktop app or claude.ai, only chats started here.'),
             h('li', null, 'No image or file attachments in Claude chats yet.'),
             h('li', null, 'Calendar: editing a repeating event changes only that one time. Reminders and colors per event are set in Google Calendar.'),
-            h('li', null, 'Mail: Gmail\'s API has no snooze or scheduled send, so Gear Desk does them itself. They only happen while Gear Desk is running (the tray counts); if the PC is off, they happen as soon as it starts. They don\'t show in Gmail\'s own Scheduled or Snoozed folders. Snoozed mail waits under the label "Snoozed (Gear Desk)".'),
+            h('li', null, 'Mail: Gmail\'s API has no snooze or scheduled send, so Workspace does them itself. They only happen while Workspace is running (the tray counts); if the PC is off, they happen as soon as it starts. They don\'t show in Gmail\'s own Scheduled or Snoozed folders. Snoozed mail waits under the label "Snoozed (Workspace)".'),
             h('li', null, 'Mail: no Gmail categories tabs (Promotions, Social), no confidential mode, no undo after the undo window. Max 25 MB per email; bigger files need a Drive link. Inline images inside drafts you reopen are dropped.'),
             h('li', null, 'Notifications are click-to-open only; Windows notification buttons (Archive, Reply) aren\'t available.'),
             h('li', null, 'Maps: shows Google\'s embedded map, place search and directions. Live traffic, Street View controls, saving places to your Google account and turn-by-turn navigation stay in Google Maps.'),
@@ -1951,7 +1951,7 @@
       h('div', { style: 'display:flex;gap:6px;margin-top:10px' },
         h('button', { class: 'gbtn', type: 'button', disabled: S.busy.flt, onclick: saveFilter }, 'Create filter'),
         h('button', { class: 'gbtn', type: 'button', onclick: () => { S.filterDraft = blankFilter(); render(); } }, 'Clear')),
-      h('div', { class: 'help', style: 'margin-top:8px' }, 'Filters run in Gmail on new mail as it arrives, even when Gear Desk is closed. They don\'t change mail you already have.'),
+      h('div', { class: 'help', style: 'margin-top:8px' }, 'Filters run in Gmail on new mail as it arrives, even when Workspace is closed. They don\'t change mail you already have.'),
     ];
   }
   function saveSignature() {

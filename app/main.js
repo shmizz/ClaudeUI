@@ -13,6 +13,9 @@ let quitting = false;
 let trayHintShown = false;
 const startHidden = process.argv.includes('--hidden');
 const runs = new Map(); // chat id -> Run
+// The app was renamed from Gear Desk to Workspace: keep using the old data
+// folder so settings, chats and Google sign-ins carry over.
+if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', path.join(app.getPath('appData'), 'Gear Desk'));
 
 const DEFAULT_SETTINGS = {
   cliPath: '',
@@ -30,7 +33,7 @@ const DEFAULT_SETTINGS = {
   notifyEvents: true,
   remindMinutes: 10,
   trayOnClose: true,
-  startWithWindows: false,
+  startWithWindows: true,
   undoSeconds: 10,
 };
 
@@ -49,7 +52,7 @@ function createWindow() {
     frame: false,
     show: !startHidden,
     backgroundColor: '#1d2219',
-    title: 'Gear Desk',
+    title: 'Workspace',
     icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -73,7 +76,7 @@ function createWindow() {
       win.hide();
       if (!trayHintShown && Notification.isSupported()) {
         trayHintShown = true;
-        new Notification({ title: 'Gear Desk is still running', body: 'It keeps checking mail in the tray. Right-click the tray icon to quit.', icon: path.join(__dirname, 'build', 'icon.png') }).show();
+        new Notification({ title: 'Workspace is still running', body: 'It keeps checking mail in the tray. Right-click the tray icon to quit.', icon: path.join(__dirname, 'build', 'icon.png') }).show();
       }
     }
   });
@@ -97,9 +100,9 @@ function showWindow(route) {
 function createTray() {
   const img = nativeImage.createFromPath(path.join(__dirname, 'build', 'icon.png')).resize({ width: 16, height: 16 });
   tray = new Tray(img);
-  tray.setToolTip('Gear Desk');
+  tray.setToolTip('Workspace');
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open Gear Desk', click: () => showWindow() },
+    { label: 'Open Workspace', click: () => showWindow() },
     { label: 'Write an email', click: () => showWindow({ screen: 'compose' }) },
     { label: 'Check mail now', click: () => win && win.webContents.send('notify:click', { screen: 'poll' }) },
     { type: 'separator' },
@@ -253,7 +256,7 @@ handle('mail:pollAll', async () => {
 });
 
 // ---------- send later / undo send / snooze (kept by this app; Gmail's API has no such feature) ----------
-const SNOOZE_LABEL = 'Snoozed (Gear Desk)';
+const SNOOZE_LABEL = 'Snoozed (Workspace)';
 let queueTimer = null;
 const readQueue = () => store.read('queue', []);
 const writeQueue = (q) => { store.write('queue', q); if (win && !win.isDestroyed()) win.webContents.send('queue:changed', q.map(publicItem)); };
@@ -356,7 +359,7 @@ handle('mail:snooze', async ({ threadId, at, subject }) => {
   return publicItem(it);
 });
 handle('win:badge', (count, dataUrl) => {
-  if (tray) tray.setToolTip(count ? `Gear Desk · ${count} unread` : 'Gear Desk');
+  if (tray) tray.setToolTip(count ? `Workspace · ${count} unread` : 'Workspace');
   if (win && !win.isDestroyed() && process.platform === 'win32') {
     win.setOverlayIcon(count && dataUrl ? nativeImage.createFromDataURL(dataUrl) : null, count ? `${count} unread` : '');
   }
@@ -406,6 +409,11 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', () => showWindow());
   app.whenReady().then(() => {
     if (process.platform === 'win32') app.setAppUserModelId('local.geardesk.app');
+    // Launch on startup (default on; Settings > Tray and startup turns it off).
+    // Re-registered each run so it points at this copy of the exe.
+    const st = store.read('settings', {});
+    if (!st.startupDefaulted) { st.startWithWindows = true; st.startupDefaulted = true; store.write('settings', st); }
+    if (app.isPackaged) { try { app.setLoginItemSettings({ openAtLogin: !!settings().startWithWindows, args: ['--hidden'] }); } catch {} }
     // Block every permission request (camera, mic, notifications...) from page content.
     session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
     createWindow();
