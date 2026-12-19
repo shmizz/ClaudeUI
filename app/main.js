@@ -23,6 +23,7 @@ const DEFAULT_SETTINGS = {
   permissionMode: 'acceptEdits',
   sounds: true,
   keySounds: true,
+  buttonSound: 'deep',
   texture: 'full',
   lastScreen: 'home',
   hiddenCals: [],

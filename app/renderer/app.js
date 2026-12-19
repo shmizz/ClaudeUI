@@ -1818,6 +1818,7 @@
       content = [
         h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'Typewriter typing sounds'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.keySounds, onchange: (e) => saveSetting({ keySounds: e.target.checked }) })),
         h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'Button click sounds'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.sounds, onchange: (e) => saveSetting({ sounds: e.target.checked }) })),
+        set('Button sound', segs(window.Sounds.presets(), S.settings.buttonSound || 'deep', (v) => { window.Sounds.setPreset(v); saveSetting({ buttonSound: v }); })),
         set('Try the button', h('button', { class: 'gbtn', type: 'button' }, 'Press me')),
         set('Try it', h('input', { id: 'try', class: 'dfield', style: 'width:100%', placeholder: 'Type here to hear the keys…' })),
       ];
@@ -2051,6 +2052,7 @@
   // ---------- boot ----------
   (async () => {
     try { S.settings = await call('settings:get'); } catch {}
+    window.Sounds.setPreset(S.settings.buttonSound || 'deep');
     try { S.google = await call('google:status'); } catch {}
     try { S.chats = (await call('chats:list')) || []; } catch {}
     S.selChat = S.chats[0] ? S.chats[0].id : null;
