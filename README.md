@@ -2,7 +2,11 @@
 
 A custom look for Claude, inspired by old game gear screens: burnt khaki paper notes, dark square buttons and soft typewriter sounds.
 
-## gear-screen
+## Gear Desk (app)
+
+A standalone desktop app with Claude Code, Google Calendar, Google Tasks and Gmail in one window, in the gear-screen look. See [app/README.md](app/README.md).
+
+## gear-screen (older theme mod)
 
 A Claude mod that reskins Claude Code sessions in the Claude desktop and mobile apps:
 
