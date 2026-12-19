@@ -1,0 +1,5 @@
+{
+  "name": "claudeui",
+  "owner": { "name": "shmizz" },
+  "plugins": [{ "name": "gear-screen", "source": "./plugins/gear-screen" }]
+}
