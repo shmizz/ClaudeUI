@@ -1,4 +1,6 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, session, Notification } = require('electron');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const store = require('./lib/store');
@@ -16,6 +18,13 @@ const DEFAULT_SETTINGS = {
   keySounds: true,
   texture: 'full',
   lastScreen: 'home',
+  hiddenCals: [],
+  home: '',
+  work: '',
+  recentPlaces: [],
+  notifyMail: true,
+  notifyEvents: true,
+  remindMinutes: 10,
 };
 
 function settings() {
@@ -115,20 +124,103 @@ handle('google:status', () => google.status());
 handle('google:setClient', ({ clientId, clientSecret }) => { google.setClient(clientId, clientSecret); return google.status(); });
 handle('google:signIn', () => google.signIn());
 handle('google:signOut', () => google.signOut());
+handle('cal:calendars', () => google.calendars());
 handle('cal:events', (o) => google.events(o));
-handle('cal:quickAdd', (text) => google.quickAdd(text));
-handle('cal:delete', (id) => google.deleteEvent(id));
+handle('cal:create', (d) => google.createEvent(d));
+handle('cal:update', (calId, id, d) => google.updateEvent(calId, id, d));
+handle('cal:respond', (calId, id, status) => google.respond(calId, id, status));
+handle('cal:quickAdd', (calId, text) => google.quickAdd(calId, text));
+handle('cal:delete', (calId, id) => google.deleteEvent(calId, id));
 handle('tasks:lists', () => google.taskLists());
 handle('tasks:list', (id) => google.tasks(id));
 handle('tasks:add', (id, t) => google.addTask(id, t));
 handle('tasks:done', (id, taskId, done) => google.setTaskDone(id, taskId, done));
 handle('tasks:delete', (id, taskId) => google.deleteTask(id, taskId));
-handle('mail:inbox', (o) => google.inbox(o));
-handle('mail:get', (id) => google.message(id));
-handle('mail:modify', (id, add, remove) => google.modify(id, add, remove));
-handle('mail:send', (m) => google.send(m));
+
+// ---------- Gmail ----------
+const picked = new Map(); // id -> absolute path of a file the user picked
+const saved = new Set(); // paths this app saved, allowed for "show in folder"
+const MIME = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', txt: 'text/plain', csv: 'text/csv', html: 'text/html', zip: 'application/zip', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', mp3: 'audio/mpeg', mp4: 'video/mp4', json: 'application/json' };
+// Files the app may open straight away with their default program. Anything else is only saved.
+const SAFE_OPEN = /\.(pdf|png|jpe?g|gif|webp|bmp|txt|csv|docx?|xlsx?|pptx?|odt|ods|odp|rtf|mp3|mp4|m4a|wav|mov|ics)$/i;
+const safeName = (n) => String(n || 'attachment').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 180) || 'attachment';
+
+handle('mail:labels', () => google.labels());
+handle('mail:unread', () => google.unreadCount());
+handle('mail:threads', (o) => google.threads(o));
+handle('mail:thread', (id) => google.thread(id));
+handle('mail:modify', (id, add, remove) => google.modifyThread(id, add, remove));
+handle('mail:trash', (id) => google.trashThread(id));
+handle('mail:pickFiles', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], title: 'Attach files' });
+  if (r.canceled) return [];
+  return r.filePaths.map((p) => {
+    const id = crypto.randomUUID();
+    picked.set(id, p);
+    return { id, name: path.basename(p), size: fs.statSync(p).size };
+  });
+});
+async function resolveFiles(list) {
+  const files = [];
+  for (const a of list || []) {
+    if (a.kind === 'file') {
+      const p = picked.get(a.id);
+      if (!p) throw new Error('An attachment is missing. Attach it again.');
+      const ext = path.extname(p).slice(1).toLowerCase();
+      files.push({ name: path.basename(p), mimeType: MIME[ext] || 'application/octet-stream', data: await fs.promises.readFile(p) });
+    } else if (a.kind === 'gmail') {
+      files.push({ name: a.name, mimeType: a.mimeType || 'application/octet-stream', data: await google.attachment(a.msgId, a.attId) });
+    }
+  }
+  return files;
+}
+handle('mail:send', async (m) => google.send({ ...m, files: await resolveFiles(m.attach) }));
+handle('mail:draft', async (m) => google.saveDraft({ ...m, files: await resolveFiles(m.attach) }));
+handle('mail:saveAttachment', async (msgId, attId, name) => {
+  const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), safeName(name)) });
+  if (r.canceled || !r.filePath) return '';
+  await fs.promises.writeFile(r.filePath, await google.attachment(msgId, attId));
+  saved.add(r.filePath);
+  return r.filePath;
+});
+handle('mail:openAttachment', async (msgId, attId, name) => {
+  name = safeName(name);
+  if (!SAFE_OPEN.test(name)) throw new Error('For safety this file type is only saved, not opened. Use Save.');
+  const dir = path.join(os.tmpdir(), 'gear-desk', crypto.randomUUID());
+  await fs.promises.mkdir(dir, { recursive: true });
+  const p = path.join(dir, name);
+  await fs.promises.writeFile(p, await google.attachment(msgId, attId));
+  const err = await shell.openPath(p);
+  if (err) throw new Error(err);
+  return p;
+});
+handle('open:showItem', (p) => { if (saved.has(p)) shell.showItemInFolder(p); });
+
+// ---------- Maps key (encrypted) ----------
+handle('maps:getKey', () => (store.readSecret('maps-key') || {}).key || '');
+handle('maps:setKey', (key) => {
+  key = String(key || '').trim();
+  if (key && !/^[A-Za-z0-9_-]{20,60}$/.test(key)) throw new Error('That does not look like a Google API key.');
+  store.writeSecret('maps-key', key ? { key } : null);
+  return !!key;
+});
+
+// ---------- notifications ----------
+handle('notify', ({ title, body, route }) => {
+  if (!Notification.isSupported()) return false;
+  const n = new Notification({ title: String(title).slice(0, 120), body: String(body || '').slice(0, 300), icon: path.join(__dirname, 'build', 'icon.png'), silent: false });
+  n.on('click', () => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show(); win.focus();
+    win.webContents.send('notify:click', route || null);
+  });
+  n.show();
+  return true;
+});
 
 app.whenReady().then(() => {
+  if (process.platform === 'win32') app.setAppUserModelId('local.geardesk.app');
   // Block every permission request (camera, mic, notifications...) from page content.
   session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
   createWindow();

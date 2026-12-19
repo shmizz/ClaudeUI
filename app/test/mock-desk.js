@@ -4,12 +4,15 @@
   const at = (d, h, m) => { const x = new Date(now); x.setDate(x.getDate() + d); x.setHours(h, m, 0, 0); return x.toISOString(); };
   const day = (d) => { const x = new Date(now); x.setDate(x.getDate() + d); return x.toISOString().slice(0, 10); };
   const events = [
-    { id: 'e1', title: 'Standup', start: at(0, 9, 30), end: at(0, 9, 45), allDay: false, location: 'Meet', description: 'Daily sync.', link: 'https://calendar.google.com', meet: 'https://meet.google.com/x', attendees: ['sam@example.com', 'ana@example.com'] },
-    { id: 'e2', title: 'Dentist', start: at(0, 15, 0), end: at(0, 16, 0), allDay: false, location: '12 Main St', description: '', link: '', meet: '', attendees: [] },
-    { id: 'e3', title: 'Ship gear screen build', start: day(1), end: day(2), allDay: true, location: '', description: '', link: '', meet: '', attendees: [] },
-    { id: 'e4', title: 'Lunch with Sam', start: at(2, 12, 30), end: at(2, 13, 30), allDay: false, location: 'Taqueria', description: '', link: '', meet: '', attendees: [] },
-    { id: 'e5', title: 'Gym', start: at(4, 18, 0), end: at(4, 19, 0), allDay: false, location: '', description: '', link: '', meet: '', attendees: [] },
+    { id: 'e1', title: 'Standup', start: at(0, 9, 30), end: at(0, 9, 45), allDay: false, location: 'Meet', description: 'Daily sync.', link: 'https://calendar.google.com', meet: 'https://meet.google.com/x', attendees: [{ email: 'sam@example.com', name: 'Sam Lee', status: 'accepted', organizer: true }, { email: 'you@gmail.com', status: 'needsAction', self: true }] , myStatus: 'needsAction', organizer: 'Sam Lee' },
+    { id: 'e2', title: 'Dentist', start: at(0, 15, 0), end: at(0, 16, 0), allDay: false, location: '12 Main St', description: '', link: '', meet: '', attendees: [] , myStatus: '' },
+    { id: 'e3', title: 'Ship gear screen build', start: day(1), end: day(2), allDay: true, location: '', description: '', link: '', meet: '', attendees: [] , myStatus: '' },
+    { id: 'e4', title: 'Lunch with Sam', start: at(2, 12, 30), end: at(2, 13, 30), allDay: false, location: 'Taqueria', description: '', link: '', meet: '', attendees: [] , myStatus: '' },
+    { id: 'e5', title: 'Gym', start: at(4, 18, 0), end: at(4, 19, 0), allDay: false, location: '', description: '', link: '', meet: '', attendees: [] , myStatus: '' },
   ];
+  const cals = [{ id: 'primary@x', name: 'You', color: '#6f8545', primary: true, writable: true, selected: true }, { id: 'work@x', name: 'Work', color: '#b3261e', primary: false, writable: true, selected: true }, { id: 'hol', name: 'Holidays', color: '#3b6ea5', primary: false, writable: false, selected: true }];
+  events.forEach((e, i) => { const c = cals[i % 2]; Object.assign(e, { calendarId: c.id, calendarName: c.name, color: c.color, writable: true, recurring: i === 0 }); });
+  events.push({ id: 'e6', title: 'Design review', start: at(0, 9, 30), end: at(0, 10, 30), allDay: false, location: '', description: '', link: '', meet: '', attendees: [], myStatus: '', calendarId: 'work@x', calendarName: 'Work', color: '#b3261e', writable: true });
   const tasks = [
     { id: 't1', title: 'Renew passport', notes: 'Photos first', due: day(0) + 'T00:00:00.000Z', done: false },
     { id: 't2', title: 'Pay electric bill', notes: '', due: day(-1) + 'T00:00:00.000Z', done: false },
@@ -31,7 +34,7 @@
     { kind: 'text', key: 'b:0', text: 'Done. The tabs now:\n\n- use the paper texture\n- sit **behind** the sheet when inactive\n\n```css\n.ptab{filter:brightness(.62)}\n```' },
     { kind: 'note', text: 'Blocked by your permission mode: Bash. Change it in Settings > Claude Code if you want Claude to run these.' },
   ] }, { id: 'c2', title: 'Plan the calendar view', cwd: 'C:\\Users\\buh\\code\\ClaudeUI', sessionId: '', created: Date.now(), updated: Date.now() - 86400e3, items: [] }];
-  let settings = { cliPath: '', model: 'opus', permissionMode: 'acceptEdits', sounds: false, keySounds: false, texture: 'full', lastScreen: window.__screen || 'home' };
+  let settings = { cliPath: '', model: 'opus', permissionMode: 'acceptEdits', sounds: false, keySounds: false, texture: 'full', lastScreen: window.__screen || 'home', hiddenCals: [], home: '12 Main St, Springfield', work: '', recentPlaces: ['Taqueria'], notifyMail: true, notifyEvents: true, remindMinutes: 10 };
   const ok = (data) => Promise.resolve({ ok: true, data });
   const google = window.__noGoogle ? { hasClient: false, connected: false, email: '' } : { hasClient: true, connected: true, email: 'you@gmail.com' };
   window.desk = {
@@ -40,9 +43,15 @@
     'chats:list': () => ok(chats), 'chats:save': () => ok(true), 'chats:pickFolder': () => ok(''),
     'claude:version': () => ok({ ok: true, version: '2.1.353 (Claude Code)' }), 'claude:send': () => ok('r1'), 'claude:cancel': () => ok(true),
     'google:status': () => ok(google), 'google:setClient': () => ok(google), 'google:signIn': () => ok(google), 'google:signOut': () => ok(google),
-    'cal:events': () => ok(events), 'cal:quickAdd': () => ok({ id: 'e9' }), 'cal:delete': () => ok({}),
+    'cal:calendars': () => ok(cals), 'cal:events': () => ok(events), 'cal:create': () => ok({ id: 'e9' }), 'cal:update': () => ok({ id: 'e1' }), 'cal:respond': () => ok({}), 'cal:quickAdd': () => ok({ id: 'e9' }), 'cal:delete': () => ok({}),
     'tasks:lists': () => ok([{ id: 'l1', title: 'My Tasks' }, { id: 'l2', title: 'Errands' }]), 'tasks:list': () => ok(tasks), 'tasks:add': (l, t) => ok({ id: 'tn', ...t }), 'tasks:done': () => ok({}), 'tasks:delete': () => ok({}),
-    'mail:inbox': () => ok(mail), 'mail:get': (id) => ok({ ...mail.find((m) => m.id === id), to: 'you@gmail.com', cc: '', html: '<h2 style="color:#333">Hey!</h2><p>Want to grab <b>tacos</b> at 12:30? <a href="https://example.com">menu</a></p><script>document.body.innerHTML="HACKED"</script><img src=x onerror="document.body.innerHTML=\'HACKED2\'">', text: 'Want to grab tacos?', messageId: '<a@b>', references: '' }), 'mail:modify': () => ok({}), 'mail:send': () => ok({}),
+    'mail:labels': () => ok([{ id: 'INBOX', name: 'Inbox', system: true }, { id: 'SENT', name: 'Sent', system: true }, { id: 'DRAFT', name: 'Draft', system: true }, { id: 'SPAM', name: 'Spam', system: true }, { id: 'TRASH', name: 'Trash', system: true }, { id: 'L1', name: 'Receipts', system: false }]),
+    'mail:unread': () => ok(2),
+    'mail:threads': (o) => ok({ items: (o && o.q === 'is:unread') ? mail.filter((m) => m.unread) : mail.map((m, i) => ({ ...m, count: i === 1 ? 3 : 1, labels: ['INBOX'] })), nextPageToken: 'p2' }),
+    'mail:thread': (id) => { const m = mail.find((x) => x.id === id) || mail[1]; const mk = (n, from, html) => ({ ...m, id: m.id + n, from, to: 'you@gmail.com', cc: '', html, text: '', messageId: '<' + n + '@x>', references: '', attachments: n === 3 ? [{ id: 'a1', name: 'menu.pdf', mimeType: 'application/pdf', size: 182000 }, { id: 'a2', name: 'map.png', mimeType: 'image/png', size: 2400000 }] : [], labels: ['INBOX'] }); return ok({ id, labels: ['INBOX', 'STARRED'], unread: false, starred: true, messages: [mk(1, m.from, '<p>Hey, lunch Friday?</p>'), mk(2, 'You <you@gmail.com>', '<p>Sure! Where?</p>'), mk(3, m.from, '<h2 style="color:#333">Tacos!</h2><p>Want to grab <b>tacos</b> at 12:30? Menu attached.</p><script>document.body.innerHTML="HACKED"</script>')] }); },
+    'mail:modify': () => ok({}), 'mail:trash': () => ok({}), 'mail:pickFiles': () => ok([{ id: 'f1', name: 'notes.txt', size: 1200 }]),
+    'mail:send': () => ok({}), 'mail:draft': () => ok({}), 'mail:saveAttachment': () => ok(''), 'mail:openAttachment': () => ok(''), 'open:showItem': () => ok(),
+    'maps:getKey': () => ok(window.__mapsKey || ''), 'maps:setKey': () => ok(true), 'notify': (n) => { (window.__notes = window.__notes || []).push(n); return ok(true); },
     on: () => () => {},
   };
 })();

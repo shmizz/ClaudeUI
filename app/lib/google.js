@@ -176,15 +176,28 @@ async function api(url, { method = 'GET', body, query } = {}) {
 const enc = encodeURIComponent;
 
 // ---------- Calendar ----------
-async function events({ days = 14 } = {}) {
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
-  const end = new Date(start.getTime() + days * 86400000);
-  const r = await api('https://www.googleapis.com/calendar/v3/calendars/primary/events', {
-    query: { timeMin: start.toISOString(), timeMax: end.toISOString(), singleEvents: true, orderBy: 'startTime', maxResults: 250 },
-  });
-  return (r.items || []).map((e) => ({
+const CAL = 'https://www.googleapis.com/calendar/v3';
+
+async function calendars() {
+  const r = await api(CAL + '/users/me/calendarList', { query: { maxResults: 250 } });
+  return (r.items || []).map((c) => ({
+    id: c.id,
+    name: c.summaryOverride || c.summary || c.id,
+    color: c.backgroundColor || '#6f8545',
+    primary: !!c.primary,
+    writable: c.accessRole === 'owner' || c.accessRole === 'writer',
+    selected: c.selected !== false,
+  }));
+}
+
+function mapEvent(e, cal) {
+  const self = (e.attendees || []).find((a) => a.self);
+  return {
     id: e.id,
+    calendarId: cal.id,
+    calendarName: cal.name,
+    color: cal.color,
+    writable: cal.writable,
     title: e.summary || '(no title)',
     start: e.start && (e.start.dateTime || e.start.date),
     end: e.end && (e.end.dateTime || e.end.date),
@@ -192,19 +205,94 @@ async function events({ days = 14 } = {}) {
     location: e.location || '',
     description: e.description || '',
     link: e.htmlLink || '',
-    meet: e.hangoutLink || '',
-    attendees: (e.attendees || []).map((a) => a.email),
-  }));
+    meet: e.hangoutLink || ((e.conferenceData && (e.conferenceData.entryPoints || []).find((p) => p.entryPointType === 'video')) || {}).uri || '',
+    organizer: e.organizer ? (e.organizer.displayName || e.organizer.email || '') : '',
+    organizerSelf: !!(e.organizer && e.organizer.self),
+    attendees: (e.attendees || []).map((a) => ({ email: a.email, name: a.displayName || '', status: a.responseStatus || 'needsAction', self: !!a.self, organizer: !!a.organizer })),
+    myStatus: self ? self.responseStatus : '',
+    recurring: !!e.recurringEventId,
+    status: e.status,
+  };
 }
 
-function quickAdd(text) {
+// Events from every calendar id given, between two ISO times.
+async function events({ calendarIds, timeMin, timeMax }) {
+  const cals = await calendars();
+  const want = cals.filter((c) => (calendarIds ? calendarIds.includes(c.id) : c.selected));
+  const lists = await Promise.all(want.map(async (cal) => {
+    const out = [];
+    let pageToken;
+    do {
+      const r = await api(`${CAL}/calendars/${enc(cal.id)}/events`, {
+        query: { timeMin, timeMax, singleEvents: true, orderBy: 'startTime', maxResults: 2500, pageToken },
+      }).catch(() => ({ items: [] }));
+      for (const e of r.items || []) if (e.status !== 'cancelled') out.push(mapEvent(e, cal));
+      pageToken = r.nextPageToken;
+    } while (pageToken);
+    return out;
+  }));
+  return lists.flat().sort((a, b) => String(a.start).localeCompare(String(b.start)) || 0);
+}
+
+// draft: { title, calendarId, allDay, startDate, startTime, endDate, endTime, location, description, guests, meet }
+function eventBody(d) {
+  const title = String(d.title || '').trim();
+  if (!title) throw new Error('Give the event a title.');
+  const tz = d.timeZone || 'UTC';
+  const body = { summary: title, location: d.location || '', description: d.description || '' };
+  if (d.allDay) {
+    const endExclusive = new Date(d.endDate + 'T00:00:00Z');
+    endExclusive.setUTCDate(endExclusive.getUTCDate() + 1);
+    body.start = { date: d.startDate };
+    body.end = { date: endExclusive.toISOString().slice(0, 10) };
+    if (d.endDate < d.startDate) throw new Error('The event ends before it starts.');
+  } else {
+    if (!d.startIso || !d.endIso) throw new Error('Pick a start and end time.');
+    if (new Date(d.endIso) <= new Date(d.startIso)) throw new Error('The event ends before it starts.');
+    body.start = { dateTime: d.startIso, timeZone: tz };
+    body.end = { dateTime: d.endIso, timeZone: tz };
+  }
+  const guests = String(d.guests || '').split(/[,;\s]+/).map((s) => s.trim()).filter((s) => /@/.test(s));
+  body.attendees = guests.map((email) => ({ email }));
+  return body;
+}
+
+async function createEvent(d) {
+  const body = eventBody(d);
+  if (d.meet) body.conferenceData = { createRequest: { requestId: crypto.randomUUID(), conferenceSolutionKey: { type: 'hangoutsMeet' } } };
+  return api(`${CAL}/calendars/${enc(d.calendarId || 'primary')}/events`, {
+    method: 'POST', body, query: { conferenceDataVersion: 1, sendUpdates: body.attendees.length ? 'all' : 'none' },
+  });
+}
+
+async function updateEvent(calendarId, id, d) {
+  const body = eventBody(d);
+  const cur = await api(`${CAL}/calendars/${enc(calendarId)}/events/${enc(id)}`);
+  // Keep existing guests' answers for people who are still invited.
+  const old = new Map((cur.attendees || []).map((a) => [a.email.toLowerCase(), a]));
+  body.attendees = body.attendees.map((a) => old.get(a.email.toLowerCase()) || a);
+  if (d.meet && !cur.hangoutLink && !cur.conferenceData) body.conferenceData = { createRequest: { requestId: crypto.randomUUID(), conferenceSolutionKey: { type: 'hangoutsMeet' } } };
+  return api(`${CAL}/calendars/${enc(calendarId)}/events/${enc(id)}`, {
+    method: 'PATCH', body, query: { conferenceDataVersion: 1, sendUpdates: body.attendees.length ? 'all' : 'none' },
+  });
+}
+
+async function respond(calendarId, id, status) {
+  if (!['accepted', 'declined', 'tentative'].includes(status)) throw new Error('Bad answer.');
+  const cur = await api(`${CAL}/calendars/${enc(calendarId)}/events/${enc(id)}`);
+  const attendees = (cur.attendees || []).map((a) => (a.self ? { ...a, responseStatus: status } : a));
+  if (!attendees.some((a) => a.self)) throw new Error('You are not a guest on this event.');
+  return api(`${CAL}/calendars/${enc(calendarId)}/events/${enc(id)}`, { method: 'PATCH', body: { attendees }, query: { sendUpdates: 'all' } });
+}
+
+function quickAdd(calendarId, text) {
   text = String(text || '').trim();
   if (!text) throw new Error('Type what the event is, like "Lunch with Sam Friday 1pm".');
-  return api('https://www.googleapis.com/calendar/v3/calendars/primary/events/quickAdd', { method: 'POST', query: { text } });
+  return api(`${CAL}/calendars/${enc(calendarId || 'primary')}/events/quickAdd`, { method: 'POST', query: { text } });
 }
 
-function deleteEvent(id) {
-  return api('https://www.googleapis.com/calendar/v3/calendars/primary/events/' + enc(id), { method: 'DELETE' });
+function deleteEvent(calendarId, id) {
+  return api(`${CAL}/calendars/${enc(calendarId)}/events/${enc(id)}`, { method: 'DELETE', query: { sendUpdates: 'all' } });
 }
 
 // ---------- Tasks ----------
@@ -242,56 +330,109 @@ function deleteTask(listId, id) {
 
 // ---------- Gmail ----------
 const GM = 'https://gmail.googleapis.com/gmail/v1/users/me';
+const GMU = 'https://gmail.googleapis.com/upload/gmail/v1/users/me';
+const MAX_SEND = 24 * 1024 * 1024; // Gmail's limit is 25 MB for the whole message
 
 function header(headers, name) {
   const h = (headers || []).find((x) => x.name.toLowerCase() === name.toLowerCase());
   return h ? h.value : '';
 }
 
-async function inbox({ label = 'INBOX', q = '' } = {}) {
-  const r = await api(GM + '/messages', { query: { labelIds: label || undefined, q: q || undefined, maxResults: 30 } });
-  const ids = (r.messages || []).map((m) => m.id);
-  const out = await Promise.all(ids.map((id) => {
-    const u = new URL(GM + '/messages/' + enc(id));
+async function labels() {
+  const r = await api(GM + '/labels');
+  const hide = new Set(['CHAT', 'UNREAD', 'STARRED', 'IMPORTANT', 'CATEGORY_PERSONAL', 'CATEGORY_UPDATES', 'CATEGORY_FORUMS', 'CATEGORY_PROMOTIONS', 'CATEGORY_SOCIAL', 'YELLOW_STAR']);
+  return (r.labels || [])
+    .filter((l) => !hide.has(l.id) && l.labelListVisibility !== 'labelHide')
+    .map((l) => ({ id: l.id, name: l.type === 'system' ? l.name.charAt(0) + l.name.slice(1).toLowerCase() : l.name, system: l.type === 'system' }))
+    .sort((a, b) => (b.system - a.system) || a.name.localeCompare(b.name));
+}
+
+async function unreadCount() {
+  const l = await api(GM + '/labels/INBOX');
+  return l.threadsUnread || 0;
+}
+
+// Conversations for a label or search, 25 per page.
+async function threads({ label = 'INBOX', q = '', pageToken } = {}) {
+  const r = await api(GM + '/threads', { query: { labelIds: label || undefined, q: q || undefined, maxResults: 25, pageToken } });
+  const out = await Promise.all((r.threads || []).map((t) => {
+    const u = new URL(GM + '/threads/' + enc(t.id));
     u.searchParams.set('format', 'metadata');
     ['From', 'To', 'Subject', 'Date'].forEach((h) => u.searchParams.append('metadataHeaders', h));
     return api(u.toString()).catch(() => null);
   }));
-  return out.filter(Boolean).map((m) => {
-    const hs = m.payload && m.payload.headers;
+  const items = out.filter(Boolean).map((t) => {
+    const msgs = t.messages || [];
+    const last = msgs[msgs.length - 1] || {};
+    const first = msgs[0] || {};
+    const hs = last.payload ? last.payload.headers : [];
+    const lbl = new Set(msgs.flatMap((m) => m.labelIds || []));
     return {
-      id: m.id,
-      threadId: m.threadId,
+      id: t.id,
+      threadId: t.id,
       from: header(hs, 'From'),
       to: header(hs, 'To'),
-      subject: header(hs, 'Subject') || '(no subject)',
+      subject: header(first.payload ? first.payload.headers : [], 'Subject') || header(hs, 'Subject') || '(no subject)',
       date: header(hs, 'Date'),
-      snippet: m.snippet || '',
-      unread: (m.labelIds || []).includes('UNREAD'),
-      starred: (m.labelIds || []).includes('STARRED'),
+      snippet: last.snippet || '',
+      count: msgs.length,
+      unread: lbl.has('UNREAD'),
+      starred: lbl.has('STARRED'),
+      labels: [...lbl],
     };
   });
+  return { items, nextPageToken: r.nextPageToken || null };
 }
 
-function decodeBody(data) {
-  return Buffer.from(String(data || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+function b64decode(data) {
+  return Buffer.from(String(data || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64');
 }
 
-function findPart(part, mime) {
-  if (!part) return null;
-  if (part.mimeType === mime && part.body && part.body.data) return part;
-  for (const p of part.parts || []) {
-    const f = findPart(p, mime);
-    if (f) return f;
+function walk(part, fn) {
+  if (!part) return;
+  fn(part);
+  for (const p of part.parts || []) walk(p, fn);
+}
+
+async function partData(msgId, part) {
+  if (part.body && part.body.data) return b64decode(part.body.data);
+  if (part.body && part.body.attachmentId) {
+    const a = await api(`${GM}/messages/${enc(msgId)}/attachments/${enc(part.body.attachmentId)}`);
+    return b64decode(a.data);
   }
-  return null;
+  return Buffer.alloc(0);
 }
 
-async function message(id) {
-  const m = await api(GM + '/messages/' + enc(id), { query: { format: 'full' } });
+async function parseMessage(m) {
   const hs = m.payload.headers;
-  const html = findPart(m.payload, 'text/html');
-  const text = findPart(m.payload, 'text/plain');
+  let html = '';
+  let text = '';
+  const attachments = [];
+  const inline = [];
+  walk(m.payload, (p) => {
+    const disp = header(p.headers, 'Content-Disposition');
+    const cid = header(p.headers, 'Content-ID').replace(/[<>]/g, '');
+    if (p.filename && p.body && (p.body.attachmentId || p.body.data)) {
+      if (cid && /^image\//.test(p.mimeType) && !/attachment/i.test(disp)) inline.push({ cid, part: p });
+      else attachments.push({ id: p.body.attachmentId || '', partId: p.partId, name: p.filename, mimeType: p.mimeType, size: p.body.size || 0 });
+    } else if (p.mimeType === 'text/html' && p.body && p.body.data && !html) html = b64decode(p.body.data).toString('utf8');
+    else if (p.mimeType === 'text/plain' && p.body && p.body.data && !text) text = b64decode(p.body.data).toString('utf8');
+    else if (cid && /^image\//.test(p.mimeType)) inline.push({ cid, part: p });
+  });
+  // Inline images (cid:) become data URLs, up to 8 MB in total.
+  if (html && inline.length) {
+    let budget = 8 * 1024 * 1024;
+    for (const im of inline) {
+      if (!html.includes('cid:' + im.cid)) continue;
+      const size = (im.part.body && im.part.body.size) || 0;
+      if (size > budget) continue;
+      try {
+        const buf = await partData(m.id, im.part);
+        budget -= buf.length;
+        html = html.split('cid:' + im.cid).join(`data:${im.part.mimeType};base64,${buf.toString('base64')}`);
+      } catch {}
+    }
+  }
   return {
     id: m.id,
     threadId: m.threadId,
@@ -303,14 +444,32 @@ async function message(id) {
     date: header(hs, 'Date'),
     messageId: header(hs, 'Message-ID') || header(hs, 'Message-Id'),
     references: header(hs, 'References'),
-    html: html ? decodeBody(html.body.data) : '',
-    text: text ? decodeBody(text.body.data) : (html ? '' : decodeBody(m.payload.body && m.payload.body.data)),
+    html,
+    text,
+    attachments,
     unread: (m.labelIds || []).includes('UNREAD'),
+    labels: m.labelIds || [],
   };
 }
 
-function modify(id, add, remove) {
-  return api(GM + '/messages/' + enc(id) + '/modify', { method: 'POST', body: { addLabelIds: add || [], removeLabelIds: remove || [] } });
+async function thread(id) {
+  const t = await api(GM + '/threads/' + enc(id), { query: { format: 'full' } });
+  const messages = await Promise.all((t.messages || []).map(parseMessage));
+  const lbl = new Set((t.messages || []).flatMap((m) => m.labelIds || []));
+  return { id: t.id, messages, labels: [...lbl], unread: lbl.has('UNREAD'), starred: lbl.has('STARRED') };
+}
+
+async function attachment(msgId, attId) {
+  const a = await api(`${GM}/messages/${enc(msgId)}/attachments/${enc(attId)}`);
+  return b64decode(a.data);
+}
+
+function modifyThread(id, add, remove) {
+  return api(GM + '/threads/' + enc(id) + '/modify', { method: 'POST', body: { addLabelIds: add || [], removeLabelIds: remove || [] } });
+}
+
+function trashThread(id) {
+  return api(GM + '/threads/' + enc(id) + '/trash', { method: 'POST' });
 }
 
 function clean(v) {
@@ -322,26 +481,86 @@ function encodeHeader(v) {
   return /^[\x20-\x7e]*$/.test(v) ? v : '=?UTF-8?B?' + Buffer.from(v, 'utf8').toString('base64') + '?=';
 }
 
-function send({ to, subject, body, threadId, inReplyTo, references }) {
-  to = clean(to);
-  if (!to || !/@/.test(to)) throw new Error('Add who it goes to.');
-  const lines = [
-    'To: ' + to,
-    'Subject: ' + encodeHeader(subject),
-    'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset="UTF-8"',
-    'Content-Transfer-Encoding: base64',
-  ];
-  if (inReplyTo) lines.push('In-Reply-To: ' + clean(inReplyTo), 'References: ' + clean((references ? references + ' ' : '') + inReplyTo));
-  const raw = lines.join('\r\n') + '\r\n\r\n' + Buffer.from(String(body || ''), 'utf8').toString('base64').replace(/.{76}/g, '$&\r\n');
-  const payload = { raw: b64url(Buffer.from(raw, 'utf8')) };
-  if (threadId) payload.threadId = String(threadId);
-  return api(GM + '/messages/send', { method: 'POST', body: payload });
+function b64lines(buf) {
+  return buf.toString('base64').replace(/.{76}/g, '$&\r\n');
+}
+
+function escHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+// files: [{ name, mimeType, data: Buffer }]
+function buildMime({ to, cc, bcc, subject, body, html, inReplyTo, references, files = [] }, from) {
+  const boundary = 'gd_' + crypto.randomBytes(12).toString('hex');
+  const alt = 'gd_alt_' + crypto.randomBytes(12).toString('hex');
+  const head = [];
+  if (from) head.push('From: ' + clean(from));
+  head.push('To: ' + clean(to));
+  if (clean(cc)) head.push('Cc: ' + clean(cc));
+  if (clean(bcc)) head.push('Bcc: ' + clean(bcc));
+  head.push('Subject: ' + encodeHeader(subject), 'MIME-Version: 1.0');
+  if (inReplyTo) head.push('In-Reply-To: ' + clean(inReplyTo), 'References: ' + clean((references ? references + ' ' : '') + inReplyTo));
+  const text = String(body || '');
+  const htmlBody = html || ('<div style="font-family:sans-serif;font-size:14px">' + escHtml(text).replace(/\r?\n/g, '<br>') + '</div>');
+  const altPart = [
+    `Content-Type: multipart/alternative; boundary="${alt}"`, '',
+    `--${alt}`, 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', b64lines(Buffer.from(text, 'utf8')),
+    `--${alt}`, 'Content-Type: text/html; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', b64lines(Buffer.from(htmlBody, 'utf8')),
+    `--${alt}--`, '',
+  ].join('\r\n');
+  if (!files.length) return head.join('\r\n') + '\r\n' + altPart;
+  const parts = [head.join('\r\n'), `Content-Type: multipart/mixed; boundary="${boundary}"`, '', `--${boundary}`, altPart];
+  for (const f of files) {
+    const name = clean(f.name).replace(/"/g, '');
+    const encName = /^[\x20-\x7e]*$/.test(name) ? `"${name}"` : `"=?UTF-8?B?${Buffer.from(name, 'utf8').toString('base64')}?="`;
+    parts.push(`--${boundary}`, `Content-Type: ${f.mimeType || 'application/octet-stream'}; name=${encName}`, `Content-Disposition: attachment; filename=${encName}`, 'Content-Transfer-Encoding: base64', '', b64lines(f.data));
+  }
+  parts.push(`--${boundary}--`, '');
+  return parts.join('\r\n');
+}
+
+// Sends raw MIME with the media-upload endpoint (works up to Gmail's 25 MB limit).
+async function upload(path, meta, raw) {
+  const boundary = 'gdup_' + crypto.randomBytes(12).toString('hex');
+  const body = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${boundary}\r\nContent-Type: message/rfc822\r\n\r\n`, 'utf8'),
+    Buffer.from(raw, 'utf8'),
+    Buffer.from(`\r\n--${boundary}--`, 'utf8'),
+  ]);
+  const doFetch = async () => fetch(GMU + path + '?uploadType=multipart', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + (await accessToken()), 'Content-Type': `multipart/related; boundary=${boundary}` },
+    body,
+  });
+  let res = await doFetch();
+  if (res.status === 401 && tokens) { tokens.expires_at = 0; res = await doFetch(); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`Google (${res.status}): ${(data.error && data.error.message) || res.statusText}`);
+  return data;
+}
+
+function checkMail(m) {
+  if (!clean(m.to) && !clean(m.cc) && !clean(m.bcc)) throw new Error('Add who it goes to.');
+  const total = (m.files || []).reduce((n, f) => n + f.data.length, 0);
+  if (total * 1.37 > MAX_SEND) throw new Error('Attachments are too big. Gmail allows about 25 MB per email.');
+}
+
+function send(m) {
+  checkMail(m);
+  const raw = buildMime(m);
+  return upload('/messages/send', m.threadId ? { threadId: String(m.threadId) } : {}, raw);
+}
+
+function saveDraft(m) {
+  const total = (m.files || []).reduce((n, f) => n + f.data.length, 0);
+  if (total * 1.37 > MAX_SEND) throw new Error('Attachments are too big. Gmail allows about 25 MB per email.');
+  const raw = buildMime(m);
+  return upload('/drafts', { message: m.threadId ? { threadId: String(m.threadId) } : {} }, raw);
 }
 
 module.exports = {
   status, setClient, signIn, signOut,
-  events, quickAdd, deleteEvent,
+  calendars, events, createEvent, updateEvent, respond, quickAdd, deleteEvent,
   taskLists, tasks, addTask, setTaskDone, deleteTask,
-  inbox, message, modify, send,
+  labels, unreadCount, threads, thread, attachment, modifyThread, trashThread, send, saveDraft, buildMime,
 };

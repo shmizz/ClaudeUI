@@ -7,15 +7,17 @@ const names = [
   'chats:list', 'chats:save', 'chats:pickFolder',
   'claude:version', 'claude:send', 'claude:cancel',
   'google:status', 'google:setClient', 'google:signIn', 'google:signOut',
-  'cal:events', 'cal:quickAdd', 'cal:delete',
+  'cal:calendars', 'cal:events', 'cal:create', 'cal:update', 'cal:respond', 'cal:quickAdd', 'cal:delete',
   'tasks:lists', 'tasks:list', 'tasks:add', 'tasks:done', 'tasks:delete',
-  'mail:inbox', 'mail:get', 'mail:modify', 'mail:send',
+  'mail:labels', 'mail:unread', 'mail:threads', 'mail:thread', 'mail:modify', 'mail:trash', 'mail:pickFiles',
+  'mail:send', 'mail:draft', 'mail:saveAttachment', 'mail:openAttachment', 'open:showItem',
+  'maps:getKey', 'maps:setKey', 'notify',
 ];
 const api = {};
 for (const n of names) api[n] = call(n);
 
 api.on = (channel, fn) => {
-  if (!['claude:event', 'win:state'].includes(channel)) return () => {};
+  if (!['claude:event', 'win:state', 'notify:click'].includes(channel)) return () => {};
   const h = (_e, data) => fn(data);
   ipcRenderer.on(channel, h);
   return () => ipcRenderer.removeListener(channel, h);

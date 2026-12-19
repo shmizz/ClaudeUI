@@ -58,6 +58,11 @@
     reply: 'M10 9V5l-7 7 7 7v-4c5 0 8 1 11 5-1-6-4-11-11-11z',
     archive: 'M3 4h18v4H3z M5 8v12h14V8 M10 12h4',
     ext: 'M14 4h6v6 M20 4l-9 9 M18 14v6H4V6h6',
+    pin: 'M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z M12 7a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z',
+    clip: 'M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7L9.2 17.2a1.7 1.7 0 0 1-2.4-2.4L14.5 7',
+    fwd: 'M14 9V5l7 7-7 7v-4c-5 0-8 1-11 5 1-6 4-11 11-11z',
+    swap: 'M7 4v16 M3 8l4-4 4 4 M17 20V4 M13 16l4 4 4-4',
+    save: 'M5 3h11l3 3v15H5z M8 3v6h8V3 M8 21v-7h8v7',
   };
   const icon = (name, size = 18, sw = 2) => {
     const ns = 'http://www.w3.org/2000/svg';
@@ -76,10 +81,11 @@
     google: { hasClient: false, connected: false, email: '' },
     claude: { checked: false, ok: false, version: '', error: '' },
     chats: [], selChat: null, drafts: {}, openTools: {}, lowerTab: 'changes', selFile: null, chatFilter: '',
-    cal: { events: null, loading: false, err: '', sel: null, day: null, month: null, loadedAt: 0 }, calTab: 'event', quick: '',
+    cal: { events: null, cals: null, loading: false, err: '', sel: null, day: null, month: null, week: null, loadedAt: 0, range: null, mode: 'agenda' }, calTab: 'week', quick: '', ev: null,
     tasks: { lists: null, listId: null, items: null, loading: false, err: '', sel: null }, newTask: { title: '', due: '' },
-    mail: { label: 'INBOX', q: '', items: null, loading: false, err: '', sel: null, msg: null, msgLoading: false, loadedAt: 0 },
-    mailTab: 'read', compose: { to: '', subject: '', body: '', threadId: '', inReplyTo: '', references: '' }, sending: false,
+    mail: { label: 'INBOX', q: '', items: null, next: null, loading: false, err: '', sel: null, thread: null, open: null, msgLoading: false, loadedAt: 0, labels: null, unread: 0, unreadItems: null },
+    mailTab: 'read', compose: null,
+    maps: { key: '', q: '', from: '', to: '', mode: 'driving', tab: 'map', shown: null, keyDraft: '' },
     setSec: 'claude', gClient: { id: '', secret: '' }, busy: {},
     palOpen: false, palQ: '', palIx: 0, toast: null, maximized: false,
   };
@@ -122,6 +128,10 @@
     return Math.round(s / 86400) + ' d ago';
   };
   const decodeEntities = (s) => { const t = document.createElement('textarea'); t.innerHTML = String(s || ''); return t.value; };
+  const htmlToText = (html) => decodeEntities(String(html || '')
+    .replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|tr|li|h\d)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')).replace(/\n{3,}/g, '\n\n').trim();
   const nameOf = (from) => { const m = String(from || '').match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>/); return m ? (m[1].trim() || m[2]) : String(from || ''); };
   const addrOf = (from) => { const m = String(from || '').match(/<([^>]+)>/); return m ? m[1] : String(from || '').trim(); };
   const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
@@ -169,6 +179,7 @@
       const s = scrolls[el.dataset.scroll];
       if (el.dataset.stick === '1' && (!s || s.atBottom)) el.scrollTop = el.scrollHeight;
       else if (s) el.scrollTop = s.top;
+      else if (el.dataset.week) el.scrollTop = 7 * HOUR;
     });
     if (focusId) {
       const el = document.getElementById(focusId);
@@ -176,31 +187,53 @@
     }
     const comp = document.getElementById('composer');
     if (comp) autosize(comp);
-    placeMailFrame();
+    placeFloats();
     const pf = document.getElementById('pal-q');
     if (S.palOpen && pf && document.activeElement !== pf) pf.focus();
   }
 
-  // The email body lives in one iframe outside the re-rendered tree, laid
-  // over a placeholder, so re-renders don't reload it.
-  let mailFrame = null;
-  let mailFrameId = null;
-  function placeMailFrame() {
-    const slot = document.getElementById('mail-slot');
-    if (!slot || !S.mail.msg) { if (mailFrame) mailFrame.style.display = 'none'; return; }
-    if (!mailFrame) {
-      mailFrame = document.createElement('iframe');
-      mailFrame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
-      mailFrame.setAttribute('referrerpolicy', 'no-referrer');
-      mailFrame.setAttribute('title', 'Email body');
-      mailFrame.className = 'mailfloat';
-      document.body.appendChild(mailFrame);
+  // Iframes (email body, map) live outside the re-rendered tree, laid over
+  // a placeholder, so re-renders don't reload them.
+  const floats = {};
+  function floatFrame(slotId, key, setup) {
+    let f = floats[slotId];
+    if (!f) {
+      f = floats[slotId] = { el: document.createElement('iframe'), key: null };
+      f.el.className = 'mailfloat';
+      f.el.setAttribute('referrerpolicy', 'no-referrer');
+      document.body.appendChild(f.el);
     }
-    if (mailFrameId !== S.mail.msg.id) { mailFrame.srcdoc = mailDoc(S.mail.msg); mailFrameId = S.mail.msg.id; }
-    const r = slot.getBoundingClientRect();
-    Object.assign(mailFrame.style, { display: 'block', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+    if (f.key !== key) { setup(f.el); f.key = key; }
+    return f;
   }
-  window.addEventListener('resize', () => placeMailFrame());
+  function placeFloats() {
+    const want = {};
+    const mail = document.getElementById('mail-slot');
+    if (mail && S.mail.open) {
+      want['mail-slot'] = floatFrame('mail-slot', S.mail.open.id, (el) => {
+        el.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
+        el.setAttribute('title', 'Email body');
+        el.removeAttribute('src');
+        el.srcdoc = mailDoc(S.mail.open);
+      });
+    }
+    const map = document.getElementById('map-slot');
+    if (map && map.dataset.src) {
+      want['map-slot'] = floatFrame('map-slot', map.dataset.src, (el) => {
+        el.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+        el.setAttribute('title', 'Map');
+        el.setAttribute('allow', 'fullscreen');
+        el.src = map.dataset.src;
+      });
+    }
+    for (const [id, f] of Object.entries(floats)) {
+      const slot = want[id] ? document.getElementById(id) : null;
+      if (!slot || S.palOpen) { f.el.style.display = 'none'; continue; }
+      const r = slot.getBoundingClientRect();
+      Object.assign(f.el.style, { display: 'block', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+    }
+  }
+  window.addEventListener('resize', () => placeFloats());
 
   // ---------- shell ----------
   const SCREENS = [
@@ -209,6 +242,7 @@
     { id: 'calendar', label: 'Calendar', icon: 'cal' },
     { id: 'tasks', label: 'Tasks', icon: 'tasks' },
     { id: 'mail', label: 'Mail', icon: 'mail' },
+    { id: 'maps', label: 'Maps', icon: 'pin' },
   ];
 
   function go(screen) {
@@ -245,7 +279,7 @@
   const modelLabel = () => ({ '': 'Default model', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku', fable: 'Fable' })[S.settings.model || ''] || 'Default model';
 
   function Rail() {
-    const unread = (S.mail.items || []).filter((m) => m.unread).length;
+    const unread = S.mail.unread;
     const running = S.chats.filter((c) => c.running).length;
     const due = dueTasks().length;
     const badge = { mail: unread, claude: running, tasks: due };
@@ -261,12 +295,12 @@
   function StatusBar() {
     const running = S.chats.filter((c) => c.running);
     const next = upcoming()[0];
-    const unread = (S.mail.items || []).filter((m) => m.unread).length;
+    const unread = S.mail.unread;
     return h('footer', { class: 'sbar' },
       h('span', null, h('span', { class: 'dot ' + (running.length ? 'busy' : S.claude.ok ? 'on' : '') }),
         running.length ? `Claude working: ${running.map((c) => c.title).join(', ')}` : S.claude.ok ? 'Claude Code ready' : S.claude.checked ? 'Claude Code not found' : 'Checking Claude Code'),
       h('span', { class: 'grow' }),
-      next ? h('button', { class: 'slink', type: 'button', onclick: () => { S.cal.sel = next.id; S.calTab = 'event'; go('calendar'); } },
+      next ? h('button', { class: 'slink', type: 'button', onclick: () => { S.cal.sel = next.key; S.calTab = 'event'; go('calendar'); } },
         'Next: ' + (next.allDay ? fmtDay(parseWhen(next.start, true)) : fmtShort(new Date(next.start))) + ' · ' + next.title) : null,
       S.google.connected ? h('button', { class: 'slink', type: 'button', onclick: () => go('mail') }, `Mail ${unread}`) : null,
       h('button', { class: 'slink', type: 'button', onclick: () => { S.setSec = 'google'; go('settings'); } },
@@ -287,6 +321,7 @@
       case 'calendar': return CalendarScreen();
       case 'tasks': return TasksScreen();
       case 'mail': return MailScreen();
+      case 'maps': return MapsScreen();
       case 'settings': return SettingsScreen();
       default: return HomeScreen();
     }
@@ -311,17 +346,45 @@
 
   // ---------- data loading ----------
   function loadFor(screen) {
-    if (screen === 'home') { loadCal(); loadTasks(); loadMail(); }
+    if (screen === 'home') { loadCal(); loadTasks(); pollUnread(); }
     if (screen === 'calendar') loadCal();
     if (screen === 'tasks') loadTasks();
     if (screen === 'mail') loadMail();
   }
 
+  const DAY = 86400000;
+  const startOfDay = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
+  const startOfWeek = (d) => { const x = startOfDay(d); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
+  function neededRange() {
+    const today = startOfDay(new Date());
+    let min = new Date(today.getTime() - 7 * DAY);
+    let max = new Date(today.getTime() + 43 * DAY);
+    const m = S.cal.month || new Date(today.getFullYear(), today.getMonth(), 1);
+    const ms = new Date(m.getFullYear(), m.getMonth(), 1 - 7);
+    const me = new Date(m.getFullYear(), m.getMonth() + 1, 8);
+    const ws = S.cal.week || startOfWeek(today);
+    const we = new Date(ws.getTime() + 8 * DAY);
+    min = new Date(Math.min(min, ms, ws));
+    max = new Date(Math.max(max, me, we));
+    return { min, max };
+  }
   async function loadCal(force) {
     if (!S.google.connected || S.cal.loading) return;
-    if (!force && S.cal.events && Date.now() - S.cal.loadedAt < 120000) return;
+    const need = neededRange();
+    const r = S.cal.range;
+    const covered = r && r.min <= need.min && r.max >= need.max;
+    if (!force && S.cal.events && covered && Date.now() - S.cal.loadedAt < 120000) return;
     S.cal.loading = true; S.cal.err = ''; render();
-    try { S.cal.events = await call('cal:events', { days: 42 }); S.cal.loadedAt = Date.now(); } catch (e) { S.cal.err = e.message; }
+    try {
+      S.cal.cals = await call('cal:calendars');
+      const hidden = new Set(S.settings.hiddenCals || []);
+      const ids = S.cal.cals.filter((c) => !hidden.has(c.id)).map((c) => c.id);
+      S.cal.events = (await call('cal:events', { calendarIds: ids, timeMin: need.min.toISOString(), timeMax: need.max.toISOString() }))
+        .map((e) => ({ ...e, key: e.calendarId + '|' + e.id }))
+        .sort((a, b) => parseWhen(a.start, a.allDay) - parseWhen(b.start, b.allDay));
+      S.cal.range = need;
+      S.cal.loadedAt = Date.now();
+    } catch (e) { S.cal.err = e.message; }
     S.cal.loading = false; render();
   }
 
@@ -337,12 +400,54 @@
     S.tasks.loading = false; render();
   }
 
-  async function loadMail(force) {
+  async function loadMail(force, more) {
     if (!S.google.connected || S.mail.loading) return;
-    if (!force && S.mail.items && Date.now() - S.mail.loadedAt < 60000) return;
+    if (!force && !more && S.mail.items && Date.now() - S.mail.loadedAt < 60000) return;
     S.mail.loading = true; S.mail.err = ''; render();
-    try { S.mail.items = await call('mail:inbox', { label: S.mail.label, q: S.mail.q }); S.mail.loadedAt = Date.now(); } catch (e) { S.mail.err = e.message; }
+    try {
+      if (!S.mail.labels) S.mail.labels = await call('mail:labels').catch(() => null);
+      const r = await call('mail:threads', { label: S.mail.label, q: S.mail.q, pageToken: more ? S.mail.next : undefined });
+      S.mail.items = more ? [...(S.mail.items || []), ...r.items] : r.items;
+      S.mail.next = r.nextPageToken;
+      S.mail.loadedAt = Date.now();
+    } catch (e) { S.mail.err = e.message; }
     S.mail.loading = false; render();
+  }
+
+  // Unread inbox conversations, for the badge, the Desk card and notifications.
+  const seenUnread = new Set();
+  let unreadSeeded = false;
+  async function pollUnread() {
+    if (!S.google.connected) return;
+    try {
+      const [count, r] = await Promise.all([call('mail:unread'), call('mail:threads', { label: 'INBOX', q: 'is:unread' })]);
+      S.mail.unread = count;
+      S.mail.unreadItems = r.items;
+      const fresh = r.items.filter((t) => !seenUnread.has(t.id));
+      r.items.forEach((t) => seenUnread.add(t.id));
+      if (unreadSeeded && fresh.length && S.settings.notifyMail) {
+        if (fresh.length === 1) desk.notify({ title: nameOf(fresh[0].from), body: decodeEntities(fresh[0].subject), route: { screen: 'mail', thread: fresh[0].id } });
+        else desk.notify({ title: `${fresh.length} new emails`, body: fresh.slice(0, 3).map((t) => nameOf(t.from) + ': ' + decodeEntities(t.subject)).join('\n'), route: { screen: 'mail' } });
+      }
+      unreadSeeded = true;
+      render();
+    } catch {}
+  }
+
+  // Event reminders.
+  const reminded = new Set();
+  function checkReminders() {
+    if (!S.settings.notifyEvents || !S.cal.events) return;
+    const now = Date.now();
+    const lead = (Number(S.settings.remindMinutes) || 10) * 60000;
+    for (const e of S.cal.events) {
+      if (e.allDay || e.myStatus === 'declined') continue;
+      const t = new Date(e.start).getTime();
+      if (t > now && t - now <= lead && !reminded.has(e.key + t)) {
+        reminded.add(e.key + t);
+        desk.notify({ title: e.title, body: `${fmtTime(new Date(t))}${e.location ? ' · ' + e.location : ''}`, route: { screen: 'calendar', event: e.key } });
+      }
+    }
   }
 
   function upcoming() {
@@ -369,7 +474,7 @@
         h('div', { class: 'fold today' }, 'Calendar'),
         !S.google.connected ? h('div', { class: 'empty' }, 'Google not connected.') :
           S.cal.events === null ? Loading() :
-            evToday.length ? evToday.map((e) => h('div', { class: 'row', onclick: () => { S.cal.sel = e.id; S.calTab = 'event'; go('calendar'); } },
+            evToday.length ? evToday.map((e) => h('div', { class: 'row', onclick: () => { S.cal.sel = e.key; S.calTab = 'event'; go('calendar'); } },
               h('span'), icon('cal', 16), h('span', { class: 'nm' }, e.title), h('span', { class: 'meta time' }, e.allDay ? 'All day' : fmtTime(new Date(e.start))), h('span'))) :
               h('div', { class: 'empty' }, 'Nothing on the calendar today.'),
         h('div', { class: 'fold' }, 'Tasks due'),
@@ -383,19 +488,19 @@
           h('div', { class: 'empty' }, 'No chats yet.'),
       ),
     );
-    const unread = (S.mail.items || []).filter((m) => m.unread).slice(0, 7);
+    const unread = (S.mail.unreadItems || []).slice(0, 7);
     const up = upcoming().slice(0, 7);
     const card = (title, stamp, ...kids) => h('div', { class: 'wcard card' }, h('div', { style: 'display:flex;align-items:center;gap:10px;margin-bottom:6px' }, h('h3', { class: 'hd' }, title), stamp ? h('span', { class: 'stamp' }, stamp) : null), ...kids);
-    const panel = Panel([{ id: 'desk', label: 'Desk' }], 'desk', () => {}, h('button', { class: 'gbtn sm', type: 'button', onclick: () => { loadCal(true); loadTasks(true); loadMail(true); } }, icon('refresh', 14), 'Refresh'),
+    const panel = Panel([{ id: 'desk', label: 'Desk' }], 'desk', () => {}, h('button', { class: 'gbtn sm', type: 'button', onclick: () => { loadCal(true); loadTasks(true); pollUnread(); } }, icon('refresh', 14), 'Refresh'),
       h('div', { class: 'home scroll', style: 'flex:1;min-height:0;padding:4px 4px 8px' },
         card('Up next', null, !S.google.connected ? NeedGoogle('calendar') : up.length ? up.map((e) => {
           const d = parseWhen(e.start, e.allDay);
-          return h('div', { class: 'hrow', onclick: () => { S.cal.sel = e.id; S.calTab = 'event'; go('calendar'); } },
+          return h('div', { class: 'hrow', onclick: () => { S.cal.sel = e.key; S.calTab = 'event'; go('calendar'); } },
             h('span', { class: 't time' }, e.allDay ? 'All day' : fmtTime(d)), h('span', { class: 'n' }, e.title), h('span', { style: 'font-size:14px;color:#6b6655' }, fmtDay(d)));
         }) : h('div', { class: 'empty' }, S.cal.events ? 'Nothing coming up.' : 'Loading…')),
-        card('Mail', unread.length ? `${unread.length} unread` : null, !S.google.connected ? NeedGoogle('mail') : unread.length ? unread.map((m) => h('div', { class: 'hrow', onclick: () => { openMail(m); go('mail'); } },
+        card('Mail', S.mail.unread ? `${S.mail.unread} unread` : null, !S.google.connected ? NeedGoogle('mail') : unread.length ? unread.map((m) => h('div', { class: 'hrow', onclick: () => { S.mail.label = 'INBOX'; S.mail.q = ''; openThread(m); go('mail'); } },
           h('span', { class: 't', style: 'width:110px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, nameOf(m.from)), h('span', { class: 'n' }, decodeEntities(m.subject)))) :
-          h('div', { class: 'empty' }, S.mail.items ? 'Inbox zero on unread.' : 'Loading…')),
+          h('div', { class: 'empty' }, S.mail.unreadItems ? 'No unread mail.' : 'Loading…')),
         card('Tasks', due.length ? `${due.length} due` : null, !S.google.connected ? NeedGoogle('tasks') :
           (S.tasks.items || []).filter((t) => !t.done).slice(0, 7).map((t) => h('div', { class: 'hrow', onclick: () => { S.tasks.sel = t.id; go('tasks'); } },
             h('span', { class: 't' }, t.due ? fmtDate(t.due) : ''), h('span', { class: 'n' }, t.title))),
@@ -646,65 +751,220 @@
   // CALENDAR
   // =====================================================================
   function CalendarScreen() {
-    if (!S.google.connected) return [Sheet(h('div', { class: 'sh-head' }, h('h1', { class: 'hd' }, 'Calendar')), NeedGoogle('calendar')), Panel([{ id: 'x', label: 'Event' }], 'x', () => {}, null)];
+    if (!S.google.connected) return [Sheet(h('div', { class: 'sh-head' }, h('h1', { class: 'hd' }, 'Calendar')), NeedGoogle('calendar')), Panel([{ id: 'x', label: 'Week' }], 'x', () => {}, null)];
     const evs = S.cal.events || [];
-    const shown = S.cal.day ? evs.filter((e) => sameDay(parseWhen(e.start, e.allDay), S.cal.day)) : evs.filter((e) => parseWhen(e.end || e.start, e.allDay) > new Date(new Date().setHours(0, 0, 0, 0)));
+    const today0 = startOfDay(new Date());
+    const shown = S.cal.day ? evs.filter((e) => overlapsDay(e, S.cal.day)) : evs.filter((e) => parseWhen(e.end || e.start, e.allDay) > today0);
     const groups = [];
     for (const e of shown) {
-      const d = parseWhen(e.start, e.allDay);
-      const k = dayKey(d);
+      const d = S.cal.day ? S.cal.day : parseWhen(e.start, e.allDay);
+      const k = dayKey(d < today0 && !S.cal.day ? today0 : d);
       let g = groups.find((x) => x.k === k);
-      if (!g) { g = { k, d, items: [] }; groups.push(g); }
+      if (!g) { g = { k, d: d < today0 && !S.cal.day ? today0 : d, items: [] }; groups.push(g); }
       g.items.push(e);
     }
-    const sel = evs.find((e) => e.id === S.cal.sel) || upcoming()[0] || null;
-    const todayCount = evs.filter((e) => sameDay(parseWhen(e.start, e.allDay), new Date())).length;
+    const sel = evs.find((e) => e.key === S.cal.sel) || null;
+    const todayCount = evs.filter((e) => overlapsDay(e, new Date())).length;
+    const hidden = new Set(S.settings.hiddenCals || []);
 
     const sheet = Sheet(
       h('div', { class: 'sh-head' }, h('h1', { class: 'hd' }, 'Calendar'), h('span', { class: 'count', title: 'Today' }, icon('cal', 15), todayCount),
         h('span', { style: 'flex:1' }),
-        S.cal.day ? h('button', { class: 'mode', type: 'button', onclick: () => { S.cal.day = null; render(); } }, 'Show all') : null,
+        ['agenda', 'calendars'].map((m) => h('button', { class: 'mode', type: 'button', 'aria-pressed': String(S.cal.mode === m), onclick: () => { S.cal.mode = m; render(); } }, m === 'agenda' ? 'Agenda' : 'Calendars')),
         h('button', { class: 'arr', style: 'width:30px;height:30px', type: 'button', title: 'Refresh', 'aria-label': 'Refresh', onclick: () => loadCal(true) }, S.cal.loading ? h('span', { class: 'spin', style: 'width:12px;height:12px' }) : icon('refresh', 14))),
+      S.cal.mode === 'calendars' ? h('div', { class: 'list', 'data-scroll': 'cal-cals' },
+        (S.cal.cals || []).map((c) => h('label', { class: 'row', style: 'cursor:pointer' },
+          h('span'),
+          h('input', { type: 'checkbox', class: 'chk', checked: !hidden.has(c.id), style: `background-color:${c.color}`, onchange: (e) => toggleCal(c.id, e.target.checked) }),
+          h('span', { class: 'nm' }, c.name, h('span', { class: 'sub' }, (c.primary ? 'Main · ' : '') + (c.writable ? 'you can edit' : 'view only'))),
+          h('span', { style: `width:12px;height:12px;background:${c.color};justify-self:end` }), h('span'))),
+        S.cal.cals ? null : Loading()) :
       h('div', { class: 'list', 'data-scroll': 'cal-list' },
+        S.cal.day ? h('div', { style: 'display:flex;align-items:center;gap:8px;font-size:15px' }, 'Showing ' + fmtDay(S.cal.day), h('button', { class: 'gbtn sm', type: 'button', onclick: () => { S.cal.day = null; render(); } }, 'Show all')) : null,
         S.cal.err ? Err(S.cal.err, () => loadCal(true)) : S.cal.events === null ? Loading() :
           groups.length ? groups.map((g) => [
             h('div', { class: 'fold' + (sameDay(g.d, new Date()) ? ' today' : '') }, fmtDay(g.d)),
-            g.items.map((e) => h('div', { class: 'row' + (sel && sel.id === e.id ? ' sel' : ''), onclick: () => { S.cal.sel = e.id; S.calTab = 'event'; render(); } },
-              h('span'), icon(e.meet ? 'chat' : 'cal', 16),
+            g.items.map((e) => h('div', { class: 'row' + (sel && sel.key === e.key ? ' sel' : '') + (e.myStatus === 'declined' ? ' done' : ''), onclick: () => { S.cal.sel = e.key; S.calTab = 'event'; render(); } },
+              h('span', { style: `width:6px;height:22px;background:${e.color};justify-self:center` }), icon(e.meet ? 'chat' : 'cal', 16),
               h('span', { class: 'nm' }, e.title, e.location ? h('span', { class: 'sub' }, e.location) : null),
-              h('span', { class: 'meta time' }, e.allDay ? 'All day' : `${fmtTime(new Date(e.start))}`), h('span'))),
-          ]) : h('div', { class: 'empty' }, S.cal.day ? 'Nothing on this day.' : 'Nothing in the next 6 weeks.')),
+              h('span', { class: 'meta time' }, e.allDay ? 'All day' : fmtTime(new Date(e.start))),
+              e.myStatus === 'needsAction' ? h('span', { class: 'reddot', title: 'Needs your answer' }) : h('span'))),
+          ]) : h('div', { class: 'empty' }, S.cal.day ? 'Nothing on this day.' : 'Nothing coming up.')),
       h('div', { class: 'divider' }),
       MiniMonth(evs),
     );
 
     let body;
-    if (S.calTab === 'new') {
-      body = h('div', { class: 'wcard card', style: 'max-width:640px' },
-        h('h3', { class: 'hd' }, 'New event'),
-        h('p', { class: 'prose', style: 'margin:4px 0 10px;white-space:normal' }, 'Type it the way you would say it. Google works out the date and time, for example "Dentist Tuesday 3pm" or "Team lunch Dec 22 12:30-1:30".'),
-        h('div', { style: 'display:flex;gap:8px' },
-          h('input', { id: 'quick', class: 'field', style: 'flex:1', placeholder: 'Lunch with Sam Friday 1pm', value: S.quick, oninput: (e) => { S.quick = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') quickAdd(); } }),
-          h('button', { class: 'gbtn round', type: 'button', disabled: S.busy.quick, onclick: quickAdd }, S.busy.quick ? h('span', { class: 'spin' }) : 'Add')));
-    } else if (!sel) {
-      body = h('div', { class: 'empty light' }, 'Pick an event on the left.');
-    } else {
-      const s = parseWhen(sel.start, sel.allDay); const e = parseWhen(sel.end, sel.allDay);
-      const when = sel.allDay ? fmtDay(s) + ' · all day' : `${fmtDay(s)} · ${fmtTime(s)} – ${fmtTime(e)}`;
-      body = h('div', { class: 'scroll', style: 'flex:1;min-height:0' }, h('div', { class: 'wcard card', style: 'max-width:760px' },
-        h('h3', { class: 'hd selectable' }, sel.title),
-        h('div', { class: 'kv' },
-          h('span', { class: 'k' }, 'When'), h('span', { class: 'v' }, when),
-          sel.location ? [h('span', { class: 'k' }, 'Where'), h('span', { class: 'v selectable' }, sel.location)] : null,
-          sel.attendees.length ? [h('span', { class: 'k' }, 'Guests'), h('span', { class: 'v selectable' }, sel.attendees.join(', '))] : null),
-        sel.description ? h('div', { class: 'prose', style: 'margin-top:8px;padding-top:10px;border-top:1px solid rgba(0,0,0,.12)' }, decodeEntities(sel.description.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ''))) : null,
-        h('div', { class: 'btnrow' },
-          sel.meet ? h('button', { class: 'gbtn', type: 'button', onclick: () => desk['open:url'](sel.meet) }, 'Join video call') : null,
-          sel.link ? h('button', { class: 'gbtn', type: 'button', onclick: () => desk['open:url'](sel.link) }, icon('ext', 14), 'Open in Google Calendar') : null,
-          h('button', { class: 'gbtn warn', type: 'button', onclick: () => deleteEvent(sel) }, icon('trash', 14), 'Delete'))));
-    }
-    const panel = Panel([{ id: 'event', label: 'Event' }, { id: 'new', label: 'New event' }], S.calTab, (t) => { S.calTab = t; render(); }, null, body);
+    if (S.calTab === 'week') body = WeekView(evs);
+    else if (S.calTab === 'edit') body = EventForm();
+    else if (!sel) body = h('div', { class: 'empty light' }, 'Pick an event in the agenda or the week view.');
+    else body = EventDetail(sel);
+    const tabs = [{ id: 'week', label: 'Week' }, { id: 'event', label: 'Event' }, { id: 'edit', label: S.ev && S.ev.id ? 'Edit event' : 'New event' }];
+    const panel = Panel(tabs, S.calTab, (t) => { if (t === 'edit' && !S.ev) S.ev = blankEvent(); S.calTab = t; render(); },
+      h('button', { class: 'gbtn sm', type: 'button', onclick: () => { S.ev = blankEvent(); S.calTab = 'edit'; render(); } }, icon('plus', 14), 'New event'), body);
     return [sheet, panel];
+  }
+
+  function overlapsDay(e, d) {
+    const s = parseWhen(e.start, e.allDay).getTime();
+    const en = parseWhen(e.end || e.start, e.allDay).getTime();
+    const d0 = startOfDay(d).getTime();
+    return s < d0 + DAY && (en > d0 || (en === s && s >= d0));
+  }
+
+  function toggleCal(id, on) {
+    const hidden = new Set(S.settings.hiddenCals || []);
+    on ? hidden.delete(id) : hidden.add(id);
+    saveSetting({ hiddenCals: [...hidden] }).then(() => loadCal(true));
+  }
+
+  const HOUR = 44;
+  function WeekView(evs) {
+    const ws = S.cal.week || startOfWeek(new Date());
+    const days = [...Array(7)].map((_, i) => new Date(ws.getFullYear(), ws.getMonth(), ws.getDate() + i));
+    const shift = (n) => { S.cal.week = new Date(ws.getFullYear(), ws.getMonth(), ws.getDate() + n * 7); loadCal(); render(); };
+    const label = `${days[0].toLocaleDateString([], { month: 'short', day: 'numeric' })} – ${days[6].toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}`;
+    const allDay = days.map((d) => evs.filter((e) => e.allDay && overlapsDay(e, d)));
+    const cols = days.map((d) => {
+      const list = evs.filter((e) => !e.allDay && overlapsDay(e, d)).map((e) => {
+        const d0 = startOfDay(d).getTime();
+        const s = Math.max(new Date(e.start).getTime(), d0);
+        const en = Math.min(new Date(e.end).getTime(), d0 + DAY);
+        return { e, top: (s - d0) / 3600000 * HOUR, h: Math.max(18, (en - s) / 3600000 * HOUR), s, en };
+      }).sort((a, b) => a.s - b.s);
+      // Side-by-side lanes for overlapping events.
+      const lanes = [];
+      for (const it of list) {
+        let li = lanes.findIndex((end) => end <= it.s);
+        if (li < 0) { li = lanes.length; lanes.push(0); }
+        lanes[li] = it.en; it.lane = li;
+      }
+      const n = Math.max(1, lanes.length);
+      return h('div', { class: 'wk-col' + (sameDay(d, new Date()) ? ' today' : '') },
+        list.map((it) => h('button', {
+          type: 'button', class: 'wk-ev' + (it.h < 36 ? ' short' : '') + (S.cal.sel === it.e.key ? ' sel' : '') + (it.e.myStatus === 'declined' ? ' declined' : ''),
+          style: `top:${it.top}px;height:${it.h - 2}px;left:${(it.lane / n) * 100}%;width:calc(${100 / n}% - 3px);--c:${it.e.color}`,
+          title: it.e.title, onclick: () => { S.cal.sel = it.e.key; S.calTab = 'event'; render(); },
+        }, h('b', null, it.e.title), h('span', null, fmtTime(new Date(it.e.start))))),
+        sameDay(d, new Date()) ? h('div', { class: 'wk-now', style: `top:${(Date.now() - startOfDay(d).getTime()) / 3600000 * HOUR}px` }) : null);
+    });
+    return h('div', { style: 'display:flex;flex-direction:column;flex:1;min-height:0' },
+      h('div', { class: 'ph' },
+        h('button', { class: 'arr', type: 'button', 'aria-label': 'Previous week', onclick: () => shift(-1) }, icon('left', 14)),
+        h('button', { class: 'gbtn sm', type: 'button', onclick: () => { S.cal.week = null; loadCal(); render(); } }, 'This week'),
+        h('button', { class: 'arr', type: 'button', 'aria-label': 'Next week', onclick: () => shift(1) }, icon('right', 14)),
+        h('h2', { class: 'hd' }, label), S.cal.loading ? h('span', { class: 'spin' }) : null),
+      h('div', { class: 'wk-head' }, h('span'), days.map((d) => h('button', { type: 'button', class: 'wk-day' + (sameDay(d, new Date()) ? ' today' : ''), onclick: () => { S.cal.day = d; S.cal.mode = 'agenda'; render(); } },
+        d.toLocaleDateString([], { weekday: 'short' }), h('b', null, d.getDate())))),
+      allDay.some((a) => a.length) ? h('div', { class: 'wk-allday' }, h('span', { class: 'wk-hr' }, 'all day'), allDay.map((list) => h('div', null,
+        list.map((e) => h('button', { type: 'button', class: 'wk-ev ad' + (S.cal.sel === e.key ? ' sel' : ''), style: `--c:${e.color}`, title: e.title, onclick: () => { S.cal.sel = e.key; S.calTab = 'event'; render(); } }, h('b', null, e.title)))))) : null,
+      h('div', { class: 'wk-body scroll', 'data-scroll': 'week', 'data-week': '1' },
+        h('div', { class: 'wk-grid', style: `height:${24 * HOUR}px` },
+          h('div', { class: 'wk-hours' }, [...Array(24)].map((_, i) => h('span', { class: 'wk-hr', style: `top:${i * HOUR}px` }, i === 0 ? '' : new Date(2000, 0, 1, i).toLocaleTimeString([], { hour: 'numeric' })))),
+          cols)));
+  }
+
+  const RSVP = { accepted: 'Going', declined: 'Not going', tentative: 'Maybe', needsAction: 'No answer yet' };
+  function EventDetail(sel) {
+    const s = parseWhen(sel.start, sel.allDay); const e = parseWhen(sel.end, sel.allDay);
+    const lastDay = sel.allDay ? new Date(e.getTime() - DAY) : e;
+    const when = sel.allDay ? (sameDay(s, lastDay) ? fmtDay(s) : `${fmtDay(s)} – ${fmtDay(lastDay)}`) + ' · all day'
+      : sameDay(s, e) ? `${fmtDay(s)} · ${fmtTime(s)} – ${fmtTime(e)}` : `${fmtDay(s)} ${fmtTime(s)} – ${fmtDay(e)} ${fmtTime(e)}`;
+    const cleanDesc = sel.description ? htmlToText(sel.description) : '';
+    return h('div', { class: 'scroll', style: 'flex:1;min-height:0' }, h('div', { class: 'wcard card', style: 'max-width:780px' },
+      h('div', { style: 'display:flex;align-items:center;gap:10px' }, h('span', { style: `width:14px;height:14px;background:${sel.color};flex:none` }), h('h3', { class: 'hd selectable', style: 'flex:1' }, sel.title),
+        sel.myStatus && sel.myStatus !== 'needsAction' ? h('span', { class: 'stamp', style: sel.myStatus === 'accepted' ? 'color:#4f6a2a' : '' }, RSVP[sel.myStatus]) : null),
+      h('div', { class: 'kv' },
+        h('span', { class: 'k' }, 'When'), h('span', { class: 'v' }, when, sel.recurring ? ' · repeats' : ''),
+        h('span', { class: 'k' }, 'Calendar'), h('span', { class: 'v' }, sel.calendarName),
+        sel.location ? [h('span', { class: 'k' }, 'Where'), h('span', { class: 'v selectable' }, sel.location)] : null,
+        sel.organizer && !sel.organizerSelf ? [h('span', { class: 'k' }, 'Organizer'), h('span', { class: 'v selectable' }, sel.organizer)] : null,
+        sel.attendees.length ? [h('span', { class: 'k' }, `Guests (${sel.attendees.length})`), h('span', { class: 'v selectable' },
+          sel.attendees.map((a) => h('div', null, (a.name || a.email) + (a.self ? ' (you)' : '') + (a.organizer ? ' · organizer' : ''), h('span', { style: 'color:#6b6655;font-size:14px' }, ' · ' + RSVP[a.status]))))] : null),
+      sel.myStatus ? h('div', { style: 'display:flex;align-items:center;gap:6px;margin-top:6px' }, h('span', { style: 'color:#6b6655;font-weight:600;margin-right:6px' }, 'Going?'),
+        [['accepted', 'Yes'], ['tentative', 'Maybe'], ['declined', 'No']].map(([v, l]) => h('button', { class: 'seg', type: 'button', 'aria-pressed': String(sel.myStatus === v), disabled: S.busy.rsvp, onclick: () => rsvp(sel, v) }, l))) : null,
+      cleanDesc ? h('div', { class: 'prose', style: 'margin-top:10px;padding-top:10px;border-top:1px solid rgba(0,0,0,.12)' }, cleanDesc) : null,
+      h('div', { class: 'btnrow' },
+        sel.meet ? h('button', { class: 'gbtn', type: 'button', onclick: () => desk['open:url'](sel.meet) }, icon('chat', 14), 'Join video call') : null,
+        sel.location ? h('button', { class: 'gbtn', type: 'button', onclick: () => showOnMap(sel.location) }, icon('pin', 14), 'Map') : null,
+        sel.location ? h('button', { class: 'gbtn', type: 'button', onclick: () => directionsTo(sel.location) }, icon('pin', 14), 'Directions') : null,
+        sel.writable ? h('button', { class: 'gbtn', type: 'button', onclick: () => { S.ev = eventToDraft(sel); S.calTab = 'edit'; render(); } }, 'Edit') : null,
+        sel.link ? h('button', { class: 'gbtn', type: 'button', onclick: () => desk['open:url'](sel.link) }, icon('ext', 14), 'Google Calendar') : null,
+        sel.writable ? h('button', { class: 'gbtn warn', type: 'button', onclick: () => deleteEvent(sel) }, icon('trash', 14), 'Delete') : null),
+      sel.recurring && sel.writable ? h('div', { style: 'margin-top:8px;font-weight:500;font-size:14px;color:#6b6655' }, 'This repeats. Edit and Delete change only this one time; use Google Calendar to change the whole series.') : null));
+  }
+
+  const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  function blankEvent() {
+    const base = S.cal.day ? new Date(S.cal.day) : new Date();
+    const s = new Date(base); s.setHours(new Date().getHours() + 1, 0, 0, 0);
+    const e = new Date(s.getTime() + 3600000);
+    const writable = (S.cal.cals || []).filter((c) => c.writable);
+    const primary = writable.find((c) => c.primary) || writable[0];
+    return { id: '', calendarId: primary ? primary.id : 'primary', title: '', allDay: false, startDate: ymd(s), startTime: hm(s), endDate: ymd(e), endTime: hm(e), location: '', guests: '', description: '', meet: false, quick: '' };
+  }
+  function eventToDraft(e) {
+    const s = parseWhen(e.start, e.allDay);
+    let en = parseWhen(e.end, e.allDay);
+    if (e.allDay) en = new Date(en.getTime() - DAY);
+    const desc = htmlToText(e.description);
+    return { id: e.id, calendarId: e.calendarId, origCalendarId: e.calendarId, title: e.title, allDay: e.allDay, startDate: ymd(s), startTime: hm(s), endDate: ymd(en), endTime: hm(en), location: e.location, guests: e.attendees.filter((a) => !a.self).map((a) => a.email).join(', '), description: desc, meet: !!e.meet, hadMeet: !!e.meet, quick: '' };
+  }
+  function EventForm() {
+    const d = S.ev || (S.ev = blankEvent());
+    const writable = (S.cal.cals || []).filter((c) => c.writable);
+    const f = (id, label, el) => h('label', { class: 'frow', for: id }, h('span', null, label), el);
+    const inp = (id, key, attrs) => h('input', { id, class: 'field', value: d[key], oninput: (e) => { d[key] = e.target.value; }, ...(attrs || {}) });
+    return h('div', { class: 'scroll', style: 'flex:1;min-height:0' }, h('div', { class: 'wcard card', style: 'max-width:780px' },
+      h('h3', { class: 'hd' }, d.id ? 'Edit event' : 'New event'),
+      d.id ? null : h('div', { style: 'display:flex;gap:8px;margin:6px 0 12px' },
+        h('input', { id: 'ev-quick', class: 'field', style: 'flex:1', placeholder: 'Quick add: "Dentist Tuesday 3pm"', value: d.quick, oninput: (e) => { d.quick = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') quickAdd(); } }),
+        h('button', { class: 'gbtn round', type: 'button', disabled: S.busy.quick, onclick: quickAdd }, S.busy.quick ? h('span', { class: 'spin' }) : 'Quick add')),
+      h('div', { class: 'form' },
+        f('ev-title', 'Title', inp('ev-title', 'title', { placeholder: 'Event name' })),
+        f('ev-cal', 'Calendar', h('select', { id: 'ev-cal', class: 'field', disabled: !!d.id, onchange: (e) => { d.calendarId = e.target.value; } },
+          writable.map((c) => h('option', { value: c.id, selected: c.id === d.calendarId ? 'selected' : null }, c.name)))),
+        h('label', { class: 'frow', style: 'cursor:pointer' }, h('span', null, 'All day'), h('input', { type: 'checkbox', class: 'chk', checked: d.allDay, onchange: (e) => { d.allDay = e.target.checked; render(); } })),
+        f('ev-sd', 'Starts', h('div', { style: 'display:flex;gap:6px' }, inp('ev-sd', 'startDate', { type: 'date', onchange: (e) => { if (d.endDate < e.target.value) { d.endDate = e.target.value; render(); } } }), d.allDay ? null : inp('ev-st', 'startTime', { type: 'time' }))),
+        f('ev-ed', 'Ends', h('div', { style: 'display:flex;gap:6px' }, inp('ev-ed', 'endDate', { type: 'date' }), d.allDay ? null : inp('ev-et', 'endTime', { type: 'time' }))),
+        f('ev-loc', 'Where', inp('ev-loc', 'location', { placeholder: 'Address or place' })),
+        f('ev-guests', 'Guests', inp('ev-guests', 'guests', { placeholder: 'Emails, separated by commas' })),
+        h('label', { class: 'frow', style: 'cursor:pointer' }, h('span', null, 'Video call'), h('span', { style: 'display:flex;gap:8px;align-items:center' }, h('input', { type: 'checkbox', class: 'chk', checked: d.meet, disabled: d.hadMeet, onchange: (e) => { d.meet = e.target.checked; } }), h('span', { style: 'font-weight:500' }, d.hadMeet ? 'Has a Google Meet link' : 'Add a Google Meet link'))),
+        f('ev-desc', 'Notes', h('textarea', { id: 'ev-desc', class: 'field prose', rows: 4, value: d.description, oninput: (e) => { d.description = e.target.value; } }))),
+      h('div', { class: 'btnrow' },
+        h('button', { class: 'gbtn round', type: 'button', disabled: S.busy.saveEv, onclick: saveEvent }, S.busy.saveEv ? h('span', { class: 'spin' }) : d.id ? 'Save changes' : 'Create event'),
+        h('button', { class: 'gbtn', type: 'button', onclick: () => { S.ev = null; S.calTab = S.cal.sel ? 'event' : 'week'; render(); } }, 'Cancel'),
+        d.guests.trim() ? h('span', { style: 'align-self:center;font-weight:500;font-size:14px;color:#6b6655' }, 'Guests get an email invite from Google.') : null)));
+  }
+
+  function saveEvent() {
+    const d = S.ev;
+    busy('saveEv', async () => {
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const payload = { ...d, timeZone: tz };
+      if (!d.allDay) {
+        const s = new Date(`${d.startDate}T${d.startTime || '00:00'}`);
+        const e = new Date(`${d.endDate}T${d.endTime || '00:00'}`);
+        if (isNaN(s) || isNaN(e)) throw new Error('Check the start and end date and time.');
+        payload.startIso = s.toISOString(); payload.endIso = e.toISOString();
+      }
+      const r = d.id ? await call('cal:update', d.origCalendarId, d.id, payload) : await call('cal:create', payload);
+      S.ev = null;
+      await loadCal(true);
+      S.cal.sel = (d.id ? d.origCalendarId : d.calendarId) + '|' + r.id;
+      S.calTab = 'event';
+      toast(d.id ? 'Event saved.' : 'Event created.');
+    });
+  }
+
+  function rsvp(ev, status) {
+    busy('rsvp', async () => {
+      await call('cal:respond', ev.calendarId, ev.id, status);
+      ev.myStatus = status;
+      const me = ev.attendees.find((a) => a.self); if (me) me.status = status;
+      toast('Answer sent.');
+    });
   }
 
   function MiniMonth(evs) {
@@ -712,15 +972,20 @@
     const base = S.cal.month || new Date(today.getFullYear(), today.getMonth(), 1);
     const first = new Date(base.getFullYear(), base.getMonth(), 1);
     const start = new Date(first); start.setDate(1 - ((first.getDay() + 6) % 7)); // weeks start Monday
-    const has = new Set(evs.map((e) => dayKey(parseWhen(e.start, e.allDay))));
+    const has = new Set();
+    for (const e of evs) {
+      const s = startOfDay(parseWhen(e.start, e.allDay));
+      const en = parseWhen(e.end || e.start, e.allDay);
+      for (let d = new Date(s); d < en || sameDay(d, s); d.setDate(d.getDate() + 1)) { has.add(dayKey(d)); if (has.size > 5000) break; }
+    }
     const cells = [];
     const weeks = Math.ceil(((first.getDay() + 6) % 7 + new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate()) / 7);
     for (let i = 0; i < weeks * 7; i++) {
       const d = new Date(start); d.setDate(start.getDate() + i);
       const cls = [d.getMonth() !== first.getMonth() ? 'out' : '', sameDay(d, today) ? 'today' : '', S.cal.day && sameDay(d, S.cal.day) ? 'sel' : '', has.has(dayKey(d)) ? 'has' : ''].join(' ');
-      cells.push(h('button', { type: 'button', class: cls, 'aria-label': d.toDateString(), onclick: () => { S.cal.day = S.cal.day && sameDay(S.cal.day, d) ? null : d; render(); } }, d.getDate()));
+      cells.push(h('button', { type: 'button', class: cls, 'aria-label': d.toDateString(), onclick: () => { const same = S.cal.day && sameDay(S.cal.day, d); S.cal.day = same ? null : d; S.cal.mode = 'agenda'; if (!same) S.cal.week = startOfWeek(d); loadCal(); render(); } }, d.getDate()));
     }
-    const shift = (n) => { S.cal.month = new Date(first.getFullYear(), first.getMonth() + n, 1); render(); };
+    const shift = (n) => { S.cal.month = new Date(first.getFullYear(), first.getMonth() + n, 1); loadCal(); render(); };
     return h('div', { class: 'lower', style: 'flex:none' },
       h('div', { class: 'sh-head', style: 'min-height:30px' },
         h('button', { class: 'arr', type: 'button', 'aria-label': 'Previous month', onclick: () => shift(-1) }, icon('left', 14)),
@@ -730,22 +995,23 @@
   }
 
   function quickAdd() {
-    const text = S.quick.trim();
+    const d = S.ev;
+    const text = (d && d.quick || '').trim();
     if (!text) return;
     busy('quick', async () => {
-      const ev = await call('cal:quickAdd', text);
-      S.quick = '';
+      const ev = await call('cal:quickAdd', d.calendarId, text);
+      S.ev = null;
       await loadCal(true);
-      S.cal.sel = ev && ev.id; S.calTab = 'event';
+      S.cal.sel = d.calendarId + '|' + (ev && ev.id); S.calTab = 'event';
       toast('Event added.');
     });
   }
 
   function deleteEvent(ev) {
-    if (!confirmInline('ev' + ev.id)) return;
+    if (!confirmInline('ev' + ev.key)) return;
     busy('delev', async () => {
-      await call('cal:delete', ev.id);
-      S.cal.sel = null;
+      await call('cal:delete', ev.calendarId, ev.id);
+      S.cal.sel = null; S.calTab = 'week';
       await loadCal(true);
       toast('Event deleted.');
     });
@@ -832,116 +1098,314 @@
   // =====================================================================
   // MAIL (Gmail)
   // =====================================================================
-  function openMail(m) {
-    S.mail.sel = m.id; S.mailTab = 'read'; S.mail.msg = null; S.mail.msgLoading = true; render();
-    call('mail:get', m.id).then((msg) => {
-      if (S.mail.sel !== m.id) return;
-      S.mail.msg = msg; S.mail.msgLoading = false;
-      if (msg.unread) {
-        call('mail:modify', m.id, [], ['UNREAD']).then(() => { m.unread = false; render(); }).catch(() => {});
+  const blankCompose = () => ({ mode: 'new', to: '', cc: '', bcc: '', showCc: false, subject: '', body: '', threadId: '', inReplyTo: '', references: '', attach: [] });
+
+  function openThread(t) {
+    S.mail.sel = t.id; S.mailTab = 'read'; S.mail.thread = null; S.mail.open = null; S.mail.msgLoading = true; render();
+    call('mail:thread', t.id).then((th) => {
+      if (S.mail.sel !== t.id) return;
+      S.mail.thread = th;
+      S.mail.open = th.messages[th.messages.length - 1] || null;
+      S.mail.msgLoading = false;
+      if (th.unread) {
+        call('mail:modify', t.id, [], ['UNREAD']).then(() => { t.unread = false; th.unread = false; pollUnread(); }).catch(() => {});
       }
       render();
     }).catch((e) => { S.mail.msgLoading = false; toast(e.message, true); render(); });
   }
 
   function mailDoc(msg) {
-    const head = '<!doctype html><meta charset="utf-8"><base target="_blank"><style>html{background:#fff}body{margin:14px;font:14px/1.5 "Segoe UI",system-ui,sans-serif;color:#222;overflow-wrap:anywhere}img{max-width:100%;height:auto}pre{white-space:pre-wrap;font:inherit}</style>';
+    const head = '<!doctype html><meta charset="utf-8"><base target="_blank"><style>html{background:#fff}body{margin:14px;font:14px/1.5 "Segoe UI",system-ui,sans-serif;color:#222;overflow-wrap:anywhere}img{max-width:100%;height:auto}pre{white-space:pre-wrap;font:inherit}blockquote{margin:0 0 0 8px;padding-left:8px;border-left:2px solid #ccc;color:#555}</style>';
     if (msg.html) return head + msg.html.replace(/<script[\s\S]*?<\/script>/gi, '');
     const esc = String(msg.text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    return head + '<pre>' + esc + '</pre>';
+    return head + '<pre>' + esc.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1">$1</a>') + '</pre>';
   }
+
+  const fmtSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
 
   function MailScreen() {
     if (!S.google.connected) return [Sheet(h('div', { class: 'sh-head' }, h('h1', { class: 'hd' }, 'Mail')), NeedGoogle('mail')), Panel([{ id: 'x', label: 'Read' }], 'x', () => {}, null)];
     const items = S.mail.items || [];
-    const unread = items.filter((m) => m.unread).length;
-    const setLabel = (l) => { S.mail.label = l; S.mail.items = null; S.mail.sel = null; loadMail(true); render(); };
+    const setLabel = (l) => { S.mail.label = l; S.mail.items = null; S.mail.next = null; S.mail.sel = null; S.mail.thread = null; S.mail.open = null; loadMail(true); render(); };
+    const main = [['INBOX', 'Inbox'], ['STARRED', 'Starred'], ['SENT', 'Sent']];
+    const others = (S.mail.labels || []).filter((l) => !main.some(([id]) => id === l.id));
     const sheet = Sheet(
-      h('div', { class: 'sh-head' }, h('h1', { class: 'hd' }, 'Mail'), h('span', { class: 'count', title: 'Unread' }, icon('mail', 15), unread),
+      h('div', { class: 'sh-head' }, h('h1', { class: 'hd' }, 'Mail'), h('span', { class: 'count', title: 'Unread in inbox' }, icon('mail', 15), S.mail.unread),
         h('span', { style: 'flex:1' }),
-        [['INBOX', 'Inbox'], ['STARRED', 'Starred'], ['SENT', 'Sent']].map(([id, label]) => h('button', { class: 'mode', type: 'button', 'aria-pressed': String(S.mail.label === id), onclick: () => setLabel(id) }, label)),
-        h('button', { class: 'arr', style: 'width:30px;height:30px', type: 'button', title: 'Refresh', 'aria-label': 'Refresh', onclick: () => loadMail(true) }, S.mail.loading ? h('span', { class: 'spin', style: 'width:12px;height:12px' }) : icon('refresh', 14))),
+        main.map(([id, label]) => h('button', { class: 'mode', type: 'button', 'aria-pressed': String(S.mail.label === id), onclick: () => setLabel(id) }, label)),
+        h('select', { class: 'field', style: 'min-height:30px;max-width:110px;padding:0 4px;font-size:15px', 'aria-label': 'More folders and labels', onchange: (e) => { if (e.target.value) setLabel(e.target.value); } },
+          h('option', { value: '' }, main.some(([id]) => id === S.mail.label) ? 'More…' : ((others.find((l) => l.id === S.mail.label) || {}).name || 'More…')),
+          others.map((l) => h('option', { value: l.id, selected: l.id === S.mail.label ? 'selected' : null }, l.name))),
+        h('button', { class: 'arr', style: 'width:30px;height:30px', type: 'button', title: 'Refresh', 'aria-label': 'Refresh', onclick: () => { loadMail(true); pollUnread(); } }, S.mail.loading ? h('span', { class: 'spin', style: 'width:12px;height:12px' }) : icon('refresh', 14))),
       h('div', { style: 'display:flex;gap:8px;margin-top:4px' },
-        h('input', { id: 'mail-q', class: 'field', style: 'flex:1;min-width:0', placeholder: 'Search mail (Enter)…', value: S.mail.q, oninput: (e) => { S.mail.q = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') loadMail(true); } }),
-        h('button', { class: 'arr', style: 'width:34px;height:34px', type: 'button', title: 'Write', 'aria-label': 'Write an email', onclick: () => { S.compose = { to: '', subject: '', body: '', threadId: '', inReplyTo: '', references: '' }; S.mailTab = 'write'; render(); } }, icon('plus', 16))),
-      h('div', { class: 'list', 'data-scroll': 'mail-list' },
-        S.mail.err ? Err(S.mail.err, () => loadMail(true)) : S.mail.items === null ? Loading() :
-          items.length ? items.map((m) => h('div', { class: 'row tall' + (m.unread ? ' unread' : '') + (S.mail.sel === m.id ? ' sel' : ''), onclick: () => openMail(m) },
+        h('input', { id: 'mail-q', class: 'field', style: 'flex:1;min-width:0', placeholder: 'Search all mail, e.g. from:sam has:attachment (Enter)', value: S.mail.q, oninput: (e) => { S.mail.q = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') { S.mail.items = null; loadMail(true); } } }),
+        h('button', { class: 'arr', style: 'width:34px;height:34px', type: 'button', title: 'Write', 'aria-label': 'Write an email', onclick: () => { S.compose = blankCompose(); S.mailTab = 'write'; render(); } }, icon('plus', 16))),
+      h('div', { class: 'list', 'data-scroll': 'mail-list-' + S.mail.label },
+        S.mail.err ? Err(S.mail.err, () => loadMail(true)) : S.mail.items === null ? Loading() : [
+          items.length ? items.map((m) => h('div', { class: 'row tall' + (m.unread ? ' unread' : '') + (S.mail.sel === m.id ? ' sel' : ''), onclick: () => openThread(m) },
             m.unread ? h('span', { class: 'reddot' }) : h('span'),
             icon(m.starred ? 'star' : 'mail', 16),
-            h('span', { class: 'nm' }, S.mail.label === 'SENT' ? 'To: ' + nameOf(m.to) : nameOf(m.from), h('span', { class: 'sub' }, decodeEntities(m.subject) + ' — ' + decodeEntities(m.snippet))),
+            h('span', { class: 'nm' }, (S.mail.label === 'SENT' ? 'To: ' + nameOf(m.to) : nameOf(m.from)) + (m.count > 1 ? `  (${m.count})` : ''), h('span', { class: 'sub' }, decodeEntities(m.subject) + ' — ' + decodeEntities(m.snippet))),
             h('span', { class: 'meta' }, fmtShort(new Date(m.date))), h('span'))) :
-            h('div', { class: 'empty' }, S.mail.q ? 'No mail matches.' : 'Nothing here.')),
+            h('div', { class: 'empty' }, S.mail.q ? 'No mail matches.' : 'Nothing here.'),
+          S.mail.next ? h('div', { style: 'padding:8px 0' }, h('button', { class: 'gbtn sm', type: 'button', disabled: S.mail.loading, onclick: () => loadMail(false, true) }, S.mail.loading ? h('span', { class: 'spin' }) : 'Load more')) : null,
+        ]),
     );
 
     let body;
-    if (S.mailTab === 'write') {
-      const c = S.compose;
-      body = h('div', { class: 'wcard card', style: 'display:flex;flex-direction:column;gap:8px;flex:1;min-height:0;max-width:900px' },
-        h('h3', { class: 'hd' }, c.inReplyTo ? 'Reply' : 'New email'),
-        h('input', { id: 'c-to', class: 'field', placeholder: 'To', value: c.to, oninput: (e) => { c.to = e.target.value; } }),
-        h('input', { id: 'c-subj', class: 'field', placeholder: 'Subject', value: c.subject, oninput: (e) => { c.subject = e.target.value; } }),
-        h('textarea', { id: 'c-body', class: 'field prose', style: 'flex:1;min-height:160px;resize:none', placeholder: 'Write your message…', value: c.body, oninput: (e) => { c.body = e.target.value; } }),
-        h('div', { class: 'btnrow', style: 'margin-top:0' },
-          h('button', { class: 'gbtn round', type: 'button', disabled: S.busy.send, onclick: sendMail }, S.busy.send ? h('span', { class: 'spin' }) : 'Send'),
-          h('button', { class: 'gbtn', type: 'button', onclick: () => { S.compose = { to: '', subject: '', body: '', threadId: '', inReplyTo: '', references: '' }; S.mailTab = 'read'; render(); } }, 'Discard'),
-          h('span', { style: 'align-self:center;font-weight:500;font-size:14px;color:#6b6655' }, 'Plain text. Sends from ' + (S.google.email || 'your Gmail') + '.')));
-    } else if (S.mail.msgLoading) {
-      body = Loading('Opening…');
-    } else if (!S.mail.msg) {
-      body = h('div', { class: 'empty light' }, 'Pick an email on the left.');
-    } else {
-      const m = S.mail.msg;
-      const li = items.find((x) => x.id === m.id);
-      const frame = h('div', { id: 'mail-slot', class: 'mailframe' });
-      body = h('div', { class: 'wcard card mailcard' },
-        h('h3', { class: 'hd selectable' }, m.subject || '(no subject)'),
-        h('div', { style: 'display:flex;gap:10px;align-items:baseline;flex-wrap:wrap' },
-          h('span', { class: 'from selectable' }, nameOf(m.from)), h('span', { class: 'addr selectable' }, addrOf(m.from)),
-          h('span', { style: 'margin-left:auto;font-weight:500;font-size:15px;color:#6b6655' }, new Date(m.date).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))),
-        m.to ? h('div', { class: 'addr selectable' }, 'To: ' + m.to + (m.cc ? ' · Cc: ' + m.cc : '')) : null,
-        h('div', { class: 'btnrow', style: 'margin-top:10px' },
-          h('button', { class: 'gbtn', type: 'button', onclick: () => reply(m) }, icon('reply', 14), 'Reply'),
-          S.mail.label === 'INBOX' ? h('button', { class: 'gbtn', type: 'button', onclick: () => archive(m) }, icon('archive', 14), 'Archive') : null,
-          h('button', { class: 'gbtn', type: 'button', onclick: () => star(m, li) }, icon('star', 14), li && li.starred ? 'Unstar' : 'Star'),
-          h('button', { class: 'gbtn', type: 'button', onclick: () => { call('mail:modify', m.id, ['UNREAD'], []).then(() => { if (li) li.unread = true; toast('Marked unread.'); }).catch((e) => toast(e.message, true)); } }, 'Mark unread'),
-          h('button', { class: 'gbtn', type: 'button', onclick: () => desk['open:url']('https://mail.google.com/mail/u/0/#all/' + encodeURIComponent(m.threadId)) }, icon('ext', 14), 'Gmail')),
-        frame);
-    }
-    const panel = Panel([{ id: 'read', label: 'Read' }, { id: 'write', label: 'Write' }], S.mailTab, (t) => { S.mailTab = t; render(); }, null, body);
+    if (S.mailTab === 'write') body = Compose();
+    else if (S.mail.msgLoading) body = Loading('Opening…');
+    else if (!S.mail.thread) body = h('div', { class: 'empty light' }, 'Pick a conversation on the left.');
+    else body = ThreadView();
+    const panel = Panel([{ id: 'read', label: 'Read' }, { id: 'write', label: S.compose && S.compose.mode === 'reply' ? 'Reply' : S.compose && S.compose.mode === 'forward' ? 'Forward' : 'Write' }], S.mailTab,
+      (t) => { if (t === 'write' && !S.compose) S.compose = blankCompose(); S.mailTab = t; render(); }, null, body);
     return [sheet, panel];
   }
 
-  function reply(m) {
-    const quoted = (m.text || '').split('\n').slice(0, 60).map((l) => '> ' + l).join('\n');
-    S.compose = {
-      to: m.replyTo || m.from,
-      subject: /^re:/i.test(m.subject) ? m.subject : 'Re: ' + m.subject,
-      body: `\n\nOn ${m.date}, ${m.from} wrote:\n${quoted}`,
-      threadId: m.threadId, inReplyTo: m.messageId, references: m.references,
+  function ThreadView() {
+    const th = S.mail.thread;
+    const m = S.mail.open || th.messages[th.messages.length - 1];
+    const li = (S.mail.items || []).find((x) => x.id === th.id);
+    const inInbox = th.labels.includes('INBOX');
+    const userLabels = (S.mail.labels || []).filter((l) => !l.system);
+    const subject = (th.messages[0] && th.messages[0].subject) || '(no subject)';
+    const act = (label, ic, fn, cls) => h('button', { class: 'gbtn sm' + (cls ? ' ' + cls : ''), type: 'button', onclick: fn }, ic ? icon(ic, 13) : null, label);
+    return h('div', { class: 'wcard card mailcard' },
+      h('div', { style: 'display:flex;align-items:flex-start;gap:10px' }, h('h3', { class: 'hd selectable', style: 'flex:1' }, decodeEntities(subject)), th.messages.length > 1 ? h('span', { class: 'stamp', style: 'color:#5d5848' }, th.messages.length + ' messages') : null),
+      h('div', { class: 'btnrow', style: 'margin-top:4px' },
+        act('Reply', 'reply', () => reply(m, false)),
+        act('Reply all', 'reply', () => reply(m, true)),
+        act('Forward', 'fwd', () => forward(m)),
+        inInbox ? act('Archive', 'archive', () => threadAction('archive')) : act('Move to inbox', 'archive', () => threadAction('inbox')),
+        act(th.starred ? 'Unstar' : 'Star', 'star', () => threadAction(th.starred ? 'unstar' : 'star')),
+        act('Unread', null, () => threadAction('unread')),
+        th.labels.includes('SPAM') ? act('Not spam', null, () => threadAction('notspam')) : act('Spam', null, () => threadAction('spam')),
+        act('Trash', 'trash', () => threadAction('trash'), 'warn'),
+        userLabels.length ? h('select', { class: 'field', style: 'min-height:28px;padding:0 4px;font-size:15px', 'aria-label': 'Add label', onchange: (e) => { if (e.target.value) threadAction('label', e.target.value); e.target.value = ''; } },
+          h('option', { value: '' }, 'Label…'), userLabels.map((l) => h('option', { value: l.id }, (th.labels.includes(l.id) ? '✓ ' : '') + l.name))) : null,
+        act('Gmail', 'ext', () => desk['open:url']('https://mail.google.com/mail/u/0/#all/' + encodeURIComponent(th.id)))),
+      th.messages.length > 1 ? h('div', { class: 'msglist scroll' }, th.messages.map((x) => h('button', { type: 'button', class: 'msgrow' + (x.id === m.id ? ' on' : ''), onclick: () => { S.mail.open = x; render(); } },
+        h('b', null, nameOf(x.from)), h('span', null, (x.text || htmlToText(x.html)).replace(/\s+/g, ' ').slice(0, 120)), h('em', null, fmtShort(new Date(x.date)))))) : null,
+      h('div', { style: 'display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-top:8px' },
+        h('span', { class: 'from selectable' }, nameOf(m.from)), h('span', { class: 'addr selectable' }, addrOf(m.from)),
+        h('span', { style: 'margin-left:auto;font-weight:500;font-size:15px;color:#6b6655' }, new Date(m.date).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))),
+      m.to ? h('div', { class: 'addr selectable' }, 'To: ' + m.to + (m.cc ? ' · Cc: ' + m.cc : '')) : null,
+      m.attachments.length ? h('div', { class: 'atts' }, m.attachments.map((a) => h('div', { class: 'att' }, icon('clip', 14), h('span', { class: 'an', title: a.name }, a.name), h('span', { class: 'as' }, fmtSize(a.size)),
+        h('button', { class: 'gbtn sm', type: 'button', onclick: () => openAtt(m, a) }, 'Open'),
+        h('button', { class: 'gbtn sm', type: 'button', onclick: () => saveAtt(m, a) }, icon('save', 13), 'Save')))) : null,
+      h('div', { id: 'mail-slot', class: 'mailframe' }));
+  }
+
+  function threadAction(kind, labelId) {
+    const th = S.mail.thread;
+    if (!th) return;
+    const li = (S.mail.items || []).find((x) => x.id === th.id);
+    const drop = () => { S.mail.items = (S.mail.items || []).filter((x) => x.id !== th.id); S.mail.thread = null; S.mail.open = null; S.mail.sel = null; };
+    const map = {
+      archive: [[], ['INBOX'], 'Archived.', true], inbox: [['INBOX'], [], 'Moved to inbox.', false],
+      star: [['STARRED'], [], null, false], unstar: [[], ['STARRED'], null, false],
+      unread: [['UNREAD'], [], 'Marked unread.', false], spam: [['SPAM'], ['INBOX'], 'Marked as spam.', true], notspam: [['INBOX'], ['SPAM'], 'Moved to inbox.', true],
     };
+    busy('mailact', async () => {
+      if (kind === 'trash') { await call('mail:trash', th.id); drop(); toast('Moved to trash.'); }
+      else if (kind === 'label') {
+        const has = th.labels.includes(labelId);
+        await call('mail:modify', th.id, has ? [] : [labelId], has ? [labelId] : []);
+        th.labels = has ? th.labels.filter((x) => x !== labelId) : [...th.labels, labelId];
+        toast(has ? 'Label removed.' : 'Label added.');
+      } else {
+        const [add, rem, msg, leaves] = map[kind];
+        await call('mail:modify', th.id, add, rem);
+        th.labels = [...new Set([...th.labels.filter((x) => !rem.includes(x)), ...add])];
+        th.starred = th.labels.includes('STARRED');
+        if (li) { li.starred = th.starred; li.unread = th.labels.includes('UNREAD'); }
+        if (leaves && (S.mail.label === 'INBOX' || S.mail.label === 'SPAM')) drop();
+        if (msg) toast(msg);
+      }
+      pollUnread();
+    });
+  }
+
+  function openAtt(m, a) { busy('att', () => call('mail:openAttachment', m.id, a.id, a.name)); }
+  function saveAtt(m, a) {
+    busy('att', async () => {
+      const p = await call('mail:saveAttachment', m.id, a.id, a.name);
+      if (p) { toast('Saved to ' + p); desk['open:showItem'](p); }
+    });
+  }
+
+  function Compose() {
+    const c = S.compose || (S.compose = blankCompose());
+    const total = c.attach.reduce((n, a) => n + (a.size || 0), 0);
+    return h('div', { class: 'wcard card', style: 'display:flex;flex-direction:column;gap:8px;flex:1;min-height:0;max-width:960px' },
+      h('div', { style: 'display:flex;align-items:center;gap:10px' }, h('h3', { class: 'hd', style: 'flex:1' }, c.mode === 'reply' ? 'Reply' : c.mode === 'forward' ? 'Forward' : 'New email'),
+        c.showCc ? null : h('button', { class: 'mode', type: 'button', onclick: () => { c.showCc = true; render(); } }, 'Cc / Bcc')),
+      h('input', { id: 'c-to', class: 'field', placeholder: 'To (separate several with commas)', value: c.to, oninput: (e) => { c.to = e.target.value; } }),
+      c.showCc ? h('div', { style: 'display:flex;gap:8px' },
+        h('input', { id: 'c-cc', class: 'field', style: 'flex:1', placeholder: 'Cc', value: c.cc, oninput: (e) => { c.cc = e.target.value; } }),
+        h('input', { id: 'c-bcc', class: 'field', style: 'flex:1', placeholder: 'Bcc', value: c.bcc, oninput: (e) => { c.bcc = e.target.value; } })) : null,
+      h('input', { id: 'c-subj', class: 'field', placeholder: 'Subject', value: c.subject, oninput: (e) => { c.subject = e.target.value; } }),
+      h('textarea', { id: 'c-body', class: 'field prose', style: 'flex:1;min-height:160px;resize:none', placeholder: 'Write your message…', value: c.body, oninput: (e) => { c.body = e.target.value; } }),
+      c.attach.length ? h('div', { class: 'atts' }, c.attach.map((a, i) => h('div', { class: 'att' }, icon('clip', 14), h('span', { class: 'an', title: a.name }, a.name), h('span', { class: 'as' }, a.size ? fmtSize(a.size) : ''),
+        h('button', { class: 'x', style: 'width:26px;height:26px', type: 'button', 'aria-label': 'Remove ' + a.name, onclick: () => { c.attach.splice(i, 1); render(); } }, icon('x', 12))))) : null,
+      h('div', { class: 'btnrow', style: 'margin-top:0' },
+        h('button', { class: 'gbtn round', type: 'button', disabled: S.busy.send, onclick: sendMail }, S.busy.send ? h('span', { class: 'spin' }) : 'Send'),
+        h('button', { class: 'gbtn', type: 'button', onclick: attachFiles }, icon('clip', 14), 'Attach'),
+        h('button', { class: 'gbtn', type: 'button', disabled: S.busy.draft, onclick: saveDraft }, icon('save', 14), 'Save draft'),
+        h('button', { class: 'gbtn', type: 'button', onclick: () => { if (!confirmInline('discard')) return; S.compose = null; S.mailTab = 'read'; render(); } }, 'Discard'),
+        h('span', { style: 'align-self:center;font-weight:500;font-size:14px;color:' + (total > 24e6 ? '#b3261e' : '#6b6655') }, total ? `Attachments ${fmtSize(total)} of 25 MB · ` : '', 'From ' + (S.google.email || 'your Gmail'))));
+  }
+
+  function attachFiles() {
+    busy('attach', async () => {
+      const files = await call('mail:pickFiles');
+      S.compose.attach.push(...files.map((f) => ({ kind: 'file', ...f })));
+    });
+  }
+
+  function myAddr() { return (S.google.email || '').toLowerCase(); }
+  function splitAddrs(s) { return String(s || '').split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map((x) => x.trim()).filter(Boolean); }
+
+  function reply(m, all) {
+    const quoted = (m.text || htmlToText(m.html)).split('\n').slice(0, 80).map((l) => '> ' + l).join('\n');
+    const me = myAddr();
+    const fromMe = addrOf(m.from).toLowerCase() === me;
+    let to = fromMe ? m.to : (m.replyTo || m.from);
+    let cc = '';
+    if (all) {
+      const seen = new Set([me, ...splitAddrs(to).map((a) => addrOf(a).toLowerCase())]);
+      const rest = [...splitAddrs(m.to), ...splitAddrs(m.cc)].filter((a) => { const k = addrOf(a).toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
+      cc = rest.join(', ');
+    }
+    S.compose = { ...blankCompose(), mode: 'reply', to, cc, showCc: !!cc, subject: /^re:/i.test(m.subject) ? m.subject : 'Re: ' + m.subject, body: `\n\nOn ${m.date}, ${m.from} wrote:\n${quoted}`, threadId: m.threadId, inReplyTo: m.messageId, references: m.references };
     S.mailTab = 'write'; render();
     setTimeout(() => { const t = document.getElementById('c-body'); if (t) { t.focus(); t.setSelectionRange(0, 0); t.scrollTop = 0; } }, 60);
   }
+
+  function forward(m) {
+    const text = m.text || htmlToText(m.html);
+    S.compose = {
+      ...blankCompose(), mode: 'forward', subject: /^fwd?:/i.test(m.subject) ? m.subject : 'Fwd: ' + m.subject,
+      body: `\n\n---------- Forwarded message ---------\nFrom: ${m.from}\nDate: ${m.date}\nSubject: ${m.subject}\nTo: ${m.to}\n\n${text}`,
+      attach: m.attachments.map((a) => ({ kind: 'gmail', msgId: m.id, attId: a.id, name: a.name, mimeType: a.mimeType, size: a.size })),
+    };
+    S.mailTab = 'write'; render();
+    setTimeout(() => { const t = document.getElementById('c-to'); if (t) t.focus(); }, 60);
+  }
+
   function sendMail() {
     busy('send', async () => {
       await call('mail:send', S.compose);
-      S.compose = { to: '', subject: '', body: '', threadId: '', inReplyTo: '', references: '' };
+      S.compose = null;
       S.mailTab = 'read';
       toast('Sent.');
+      if (S.mail.label === 'SENT' || S.mail.thread) loadMail(true);
     });
   }
-  function archive(m) {
-    busy('archive', async () => {
-      await call('mail:modify', m.id, [], ['INBOX']);
-      S.mail.items = (S.mail.items || []).filter((x) => x.id !== m.id);
-      S.mail.msg = null; S.mail.sel = null;
-      toast('Archived.');
+  function saveDraft() {
+    busy('draft', async () => {
+      await call('mail:draft', S.compose);
+      toast('Saved to Drafts in Gmail.');
     });
   }
-  function star(m, li) {
-    const on = !(li && li.starred);
-    call('mail:modify', m.id, on ? ['STARRED'] : [], on ? [] : ['STARRED']).then(() => { if (li) li.starred = on; render(); }).catch((e) => toast(e.message, true));
+
+  // =====================================================================
+  // MAPS (Google Maps Embed API)
+  // =====================================================================
+  const MODES = [['driving', 'Drive'], ['transit', 'Transit'], ['walking', 'Walk'], ['bicycling', 'Bike']];
+  function mapsLink() {
+    const m = S.maps;
+    if (m.shown && m.shown.kind === 'dir') return 'https://www.google.com/maps/dir/?api=1&origin=' + encodeURIComponent(m.shown.from) + '&destination=' + encodeURIComponent(m.shown.to) + '&travelmode=' + m.shown.mode;
+    return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent((m.shown && m.shown.q) || m.q || S.settings.home || '');
+  }
+  function embedSrc() {
+    const m = S.maps;
+    if (!m.key) return '';
+    const k = encodeURIComponent(m.key);
+    if (m.shown && m.shown.kind === 'dir') return `https://www.google.com/maps/embed/v1/directions?key=${k}&origin=${encodeURIComponent(m.shown.from)}&destination=${encodeURIComponent(m.shown.to)}&mode=${m.shown.mode}`;
+    const q = (m.shown && m.shown.q) || S.settings.home || 'Earth';
+    return `https://www.google.com/maps/embed/v1/place?key=${k}&q=${encodeURIComponent(q)}`;
+  }
+  function rememberPlace(q) {
+    q = String(q || '').trim();
+    if (!q) return;
+    const list = [q, ...(S.settings.recentPlaces || []).filter((x) => x !== q)].slice(0, 12);
+    saveSetting({ recentPlaces: list });
+  }
+  function showOnMap(q) {
+    S.maps.q = q; S.maps.tab = 'map'; S.maps.shown = { kind: 'place', q };
+    rememberPlace(q);
+    go('maps');
+  }
+  function directionsTo(to, from) {
+    S.maps.to = to; S.maps.from = from || S.maps.from || S.settings.home || '';
+    S.maps.tab = 'dir';
+    if (S.maps.from) { S.maps.shown = { kind: 'dir', from: S.maps.from, to, mode: S.maps.mode }; rememberPlace(to); }
+    go('maps');
+  }
+
+  function MapsScreen() {
+    const m = S.maps;
+    const now = Date.now();
+    const evPlaces = (S.cal.events || []).filter((e) => e.location && parseWhen(e.end || e.start, e.allDay).getTime() > now && parseWhen(e.start, e.allDay).getTime() < now + 14 * DAY).slice(0, 12);
+    const place = (label, sub, q, ic) => h('div', { class: 'row' + (m.shown && m.shown.kind === 'place' && m.shown.q === q ? ' sel' : ''), onclick: () => showOnMap(q) },
+      h('span'), icon(ic || 'pin', 16), h('span', { class: 'nm' }, label, sub ? h('span', { class: 'sub' }, sub) : null),
+      h('button', { class: 'gbtn sm', type: 'button', title: 'Directions', onclick: (e) => { e.stopPropagation(); directionsTo(q); } }, 'Go'), h('span'));
+    const sheet = Sheet(
+      h('div', { class: 'sh-head' }, h('h1', { class: 'hd' }, 'Maps')),
+      h('div', { style: 'display:flex;gap:8px;margin-top:4px' },
+        h('input', { id: 'map-q', class: 'field', style: 'flex:1;min-width:0', placeholder: 'Search a place or address (Enter)', value: m.q, oninput: (e) => { m.q = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter' && m.q.trim()) showOnMap(m.q.trim()); } }),
+        h('button', { class: 'arr', style: 'width:34px;height:34px', type: 'button', 'aria-label': 'Search', onclick: () => { if (m.q.trim()) showOnMap(m.q.trim()); } }, icon('search', 16))),
+      h('div', { class: 'list', 'data-scroll': 'map-list' },
+        h('div', { class: 'fold' }, 'Saved'),
+        S.settings.home ? place('Home', S.settings.home, S.settings.home, 'home') : null,
+        S.settings.work ? place('Work', S.settings.work, S.settings.work, 'tasks') : null,
+        !S.settings.home && !S.settings.work ? h('div', { class: 'empty' }, 'Add Home and Work in Settings > Maps.') : null,
+        h('div', { class: 'fold today' }, 'From your calendar'),
+        !S.google.connected ? h('div', { class: 'empty' }, 'Connect Google to see event places.') :
+          evPlaces.length ? evPlaces.map((e) => place(e.title, `${fmtDay(parseWhen(e.start, e.allDay))}${e.allDay ? '' : ' ' + fmtTime(new Date(e.start))} · ${e.location}`, e.location, 'cal')) :
+            h('div', { class: 'empty' }, 'No events with a place in the next 2 weeks.'),
+        (S.settings.recentPlaces || []).length ? [h('div', { class: 'fold' }, 'Recent'), S.settings.recentPlaces.map((q) => place(q, null, q, 'search'))] : null),
+    );
+
+    const src = embedSrc();
+    const top = m.tab === 'dir'
+      ? h('div', { class: 'dirbar' },
+        h('input', { id: 'dir-from', class: 'field', placeholder: 'From', value: m.from, oninput: (e) => { m.from = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') route(); } }),
+        h('button', { class: 'arr', style: 'width:30px;height:30px', type: 'button', 'aria-label': 'Swap', onclick: () => { [m.from, m.to] = [m.to, m.from]; render(); } }, icon('swap', 14)),
+        h('input', { id: 'dir-to', class: 'field', placeholder: 'To', value: m.to, oninput: (e) => { m.to = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') route(); } }),
+        h('div', { style: 'display:flex;gap:3px' }, MODES.map(([v, l]) => h('button', { class: 'seg', type: 'button', 'aria-pressed': String(m.mode === v), onclick: () => { m.mode = v; if (m.shown && m.shown.kind === 'dir') route(); else render(); } }, l))),
+        h('button', { class: 'gbtn round', type: 'button', onclick: route }, 'Go'))
+      : h('div', { class: 'ph' }, h('h2', { class: 'hd' }, (m.shown && m.shown.q) || S.settings.home || 'Map'),
+        h('span', { style: 'flex:1' }),
+        m.shown && m.shown.q ? h('button', { class: 'gbtn sm', type: 'button', onclick: () => directionsTo(m.shown.q) }, 'Directions here') : null);
+    const body = h('div', { style: 'display:flex;flex-direction:column;flex:1;min-height:0' },
+      top,
+      src ? h('div', { id: 'map-slot', class: 'mapframe', 'data-src': src }) :
+        h('div', { class: 'wcard card', style: 'max-width:760px;margin-top:10px' },
+          h('h3', { class: 'hd' }, 'Turn on maps in the app'),
+          h('p', { class: 'prose', style: 'white-space:normal' }, 'Maps inside Gear Desk need a free Google Maps key. Until then, Open in Google Maps below works in your browser.'),
+          h('ol', { class: 'prose', style: 'white-space:normal' },
+            h('li', null, 'In the same Google Cloud project you made for Gmail, open APIs & Services > Library and enable "Maps Embed API".'),
+            h('li', null, 'Google Maps needs a billing account on the project. The Embed API itself is free and unlimited.'),
+            h('li', null, 'Go to APIs & Services > Credentials > Create credentials > API key.'),
+            h('li', null, 'Edit the key: under API restrictions pick "Restrict key" and tick only Maps Embed API. Save.'),
+            h('li', null, 'Paste the key in Settings > Maps.')),
+          h('div', { class: 'btnrow' }, h('button', { class: 'gbtn', type: 'button', onclick: () => { S.setSec = 'maps'; go('settings'); } }, 'Open Settings > Maps'),
+            h('button', { class: 'gbtn', type: 'button', onclick: () => desk['open:url']('https://console.cloud.google.com/apis/library/maps-embed-backend.googleapis.com') }, icon('ext', 14), 'Maps Embed API page'))),
+      h('div', { class: 'btnrow', style: 'margin-top:8px' },
+        h('button', { class: 'gbtn sm', type: 'button', onclick: () => desk['open:url'](mapsLink()) }, icon('ext', 13), 'Open in Google Maps'),
+        S.settings.home && m.tab === 'dir' ? h('button', { class: 'gbtn sm', type: 'button', onclick: () => { m.from = S.settings.home; render(); } }, 'From home') : null));
+    const panel = Panel([{ id: 'map', label: 'Map' }, { id: 'dir', label: 'Directions' }], m.tab, (t) => { m.tab = t; if (t === 'dir' && !m.from) m.from = S.settings.home || ''; render(); }, null, body);
+    return [sheet, panel];
+  }
+
+  function route() {
+    const m = S.maps;
+    if (!m.from.trim() || !m.to.trim()) { toast('Fill in From and To.', true); return; }
+    m.shown = { kind: 'dir', from: m.from.trim(), to: m.to.trim(), mode: m.mode };
+    rememberPlace(m.to.trim());
+    render();
   }
 
   // =====================================================================
@@ -950,6 +1414,8 @@
   const SECTIONS = [
     { id: 'claude', label: 'Claude Code' },
     { id: 'google', label: 'Google account' },
+    { id: 'maps', label: 'Maps' },
+    { id: 'notify', label: 'Notifications' },
     { id: 'sounds', label: 'Sounds' },
     { id: 'look', label: 'Appearance' },
     { id: 'about', label: 'About and limits' },
@@ -959,13 +1425,13 @@
     const sheet = Sheet(
       h('div', { class: 'sh-head' }, h('h1', { class: 'hd' }, 'Settings')),
       h('div', { class: 'list' }, SECTIONS.map((s) => h('div', { class: 'row' + (S.setSec === s.id ? ' sel' : ''), onclick: () => { S.setSec = s.id; render(); } },
-        S.setSec === s.id ? h('span', { class: 'arr' }, icon('right', 14)) : h('span'), icon(s.id === 'google' ? 'mail' : s.id === 'claude' ? 'claude' : s.id === 'sounds' ? 'speaker' : 'settings', 16), h('span', { class: 'nm' }, s.label),
-        h('span', { class: 'meta' }, s.id === 'google' ? (S.google.connected ? 'connected' : 'not set up') : s.id === 'claude' ? (S.claude.ok ? 'ready' : '') : ''), h('span')))),
+        S.setSec === s.id ? h('span', { class: 'arr' }, icon('right', 14)) : h('span'), icon({ google: 'mail', claude: 'claude', sounds: 'speaker', maps: 'pin', notify: 'chat' }[s.id] || 'settings', 16), h('span', { class: 'nm' }, s.label),
+        h('span', { class: 'meta' }, s.id === 'google' ? (S.google.connected ? 'connected' : 'not set up') : s.id === 'claude' ? (S.claude.ok ? 'ready' : '') : s.id === 'maps' ? (S.maps.key ? 'key saved' : 'no key') : ''), h('span')))),
     );
     const sec = SECTIONS.find((s) => s.id === S.setSec) || SECTIONS[0];
     let content;
     const set = (k, ...v) => h('div', { class: 'set' }, h('span', { class: 'k' }, k), h('div', null, ...v));
-    const segs = (opts, cur, on) => h('div', { style: 'display:flex;flex-wrap:wrap;gap:4px' }, opts.map(([v, l]) => h('button', { class: 'seg', type: 'button', 'aria-pressed': String(cur === v), onclick: () => on(v) }, l)));
+    const segs = (opts, cur, on) => h('div', { style: 'display:inline-flex;flex-wrap:wrap;gap:4px' }, opts.map(([v, l]) => h('button', { class: 'seg', type: 'button', 'aria-pressed': String(cur === v), onclick: () => on(v) }, l)));
     if (sec.id === 'claude') {
       content = [
         set('Status', S.claude.ok ? h('span', { class: 'ok' }, 'Found ' + S.claude.version) : h('span', { class: 'bad' }, S.claude.error || 'Checking…'), ' ',
@@ -998,6 +1464,32 @@
           h('p', null, 'Your sign-in stays on this computer, encrypted with Windows\' own protection. The app talks to Google directly; nothing goes through any other server.'),
           h('p', null, 'While the Google project is in "Testing", Google expires the sign-in after 7 days, so you\'d press Sign in again weekly. To avoid that, set the Audience to "In production" (you\'ll still see the unverified warning once).')),
       ];
+    } else if (sec.id === 'maps') {
+      content = [
+        set('Maps API key', h('div', { style: 'display:flex;gap:6px' },
+          h('input', { id: 'maps-key', class: 'dfield', style: 'flex:1', type: 'password', placeholder: S.maps.key ? 'Saved (paste a new one to replace)' : 'AIza…', value: S.maps.keyDraft, oninput: (e) => { S.maps.keyDraft = e.target.value; } }),
+          h('button', { class: 'gbtn', type: 'button', onclick: saveMapsKey }, 'Save'),
+          S.maps.key ? h('button', { class: 'gbtn warn', type: 'button', onclick: () => { if (confirmInline('mapskey')) busy('mk', async () => { await call('maps:setKey', ''); S.maps.key = ''; }); } }, 'Remove') : null)),
+        set('Home', h('input', { id: 'home-addr', class: 'dfield', style: 'width:100%', placeholder: 'Your home address', value: S.settings.home, onchange: (e) => saveSetting({ home: e.target.value.trim() }) })),
+        set('Work', h('input', { id: 'work-addr', class: 'dfield', style: 'width:100%', placeholder: 'Your work address', value: S.settings.work, onchange: (e) => saveSetting({ work: e.target.value.trim() }) })),
+        h('div', { class: 'help', style: 'margin-top:14px' },
+          h('div', { class: 'hd', style: 'font-size:18px;color:#ecebe4' }, 'Getting a key (about 3 minutes)'),
+          h('ol', null,
+            h('li', null, 'In the Google Cloud project you made for Gmail, enable "Maps Embed API" (APIs & Services > Library).'),
+            h('li', null, 'Google requires a billing account on the project for any Maps API. The Embed API has no charge.'),
+            h('li', null, 'APIs & Services > Credentials > Create credentials > API key.'),
+            h('li', null, 'Edit the key, set API restrictions to "Restrict key", tick only Maps Embed API, and save. Leave Application restrictions on None: the app has no website address to lock it to.'),
+            h('li', null, 'Paste it above and press Save.')),
+          h('p', null, 'The key is stored encrypted on this computer. Home and Work are kept only on this computer.')),
+      ];
+    } else if (sec.id === 'notify') {
+      content = [
+        h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'New email'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.notifyMail, onchange: (e) => saveSetting({ notifyMail: e.target.checked }) })),
+        h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'Event reminders'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.notifyEvents, onchange: (e) => saveSetting({ notifyEvents: e.target.checked }) })),
+        set('Remind me', segs([[5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min']], Number(S.settings.remindMinutes), (v) => saveSetting({ remindMinutes: v })), h('span', { class: 'help', style: 'margin-left:8px' }, 'before an event starts')),
+        set('Test', h('button', { class: 'gbtn sm', type: 'button', onclick: () => desk.notify({ title: 'Gear Desk', body: 'Notifications work.' }) }, 'Send a test notification')),
+        h('div', { class: 'help', style: 'margin-top:10px' }, 'Notifications show while Gear Desk is open (it can be minimized). Mail is checked every 90 seconds.'),
+      ];
     } else if (sec.id === 'sounds') {
       content = [
         h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'Typewriter typing sounds'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.keySounds, onchange: (e) => saveSetting({ keySounds: e.target.checked }) })),
@@ -1011,20 +1503,30 @@
       ];
     } else {
       content = [
-        set('Version', 'Gear Desk 0.1.0'),
+        set('Version', 'Gear Desk 0.2.0'),
         h('div', { class: 'help', style: 'margin-top:10px' },
           h('div', { class: 'hd', style: 'font-size:18px;color:#ecebe4' }, 'What it can\'t do yet'),
           h('ul', null,
             h('li', null, 'Claude can\'t stop and ask you for permission mid-task. Whatever your permission mode blocks is skipped, and the chat says so.'),
             h('li', null, 'It doesn\'t show your chats from the Claude desktop app or claude.ai, only chats started here.'),
             h('li', null, 'No image or file attachments in Claude chats yet.'),
-            h('li', null, 'Calendar shows your main calendar only, 6 weeks ahead. Editing an event opens Google Calendar.'),
-            h('li', null, 'Mail shows the latest 30 messages per view, sends plain text only, and has no attachments.'),
-            h('li', null, 'No notifications when the app is closed.'))),
+            h('li', null, 'Calendar: editing a repeating event changes only that one time. Reminders and colors per event are set in Google Calendar.'),
+            h('li', null, 'Mail: you write in plain text (it is sent with a matching HTML version). Drafts are saved to Gmail but reopening a draft to edit it happens in Gmail. Max 25 MB per email.'),
+            h('li', null, 'Maps: shows Google\'s embedded map, place search and directions. Live traffic, Street View controls, saving places to your Google account and turn-by-turn navigation stay in Google Maps.'),
+            h('li', null, 'No notifications while the app is closed.'))),
       ];
     }
     const panel = Panel([{ id: sec.id, label: sec.label }], sec.id, () => {}, null, h('div', { class: 'scroll', style: 'flex:1;min-height:0;max-width:860px;padding-right:8px' }, content));
     return [sheet, panel];
+  }
+
+  function saveMapsKey() {
+    busy('mk', async () => {
+      await call('maps:setKey', S.maps.keyDraft);
+      S.maps.key = S.maps.keyDraft.trim();
+      S.maps.keyDraft = '';
+      toast(S.maps.key ? 'Maps key saved.' : 'Maps key removed.');
+    });
   }
 
   async function checkClaude() {
@@ -1054,7 +1556,7 @@
     if (!confirmInline('gout')) return;
     busy('gout', async () => {
       S.google = await call('google:signOut');
-      S.cal.events = null; S.tasks.items = null; S.tasks.lists = null; S.mail.items = null; S.mail.msg = null;
+      S.cal.events = null; S.tasks.items = null; S.tasks.lists = null; S.mail.items = null; S.mail.thread = null; S.mail.open = null; S.mail.unread = 0; S.mail.unreadItems = null;
     });
   }
 
@@ -1065,8 +1567,9 @@
   function palItems() {
     const cmds = [
       { label: 'New Claude chat', icon: 'plus', run: () => newChat() },
-      { label: 'Write an email', icon: 'mail', run: () => { S.compose = { to: '', subject: '', body: '', threadId: '', inReplyTo: '', references: '' }; S.mailTab = 'write'; go('mail'); } },
-      { label: 'New calendar event', icon: 'cal', run: () => { S.calTab = 'new'; go('calendar'); } },
+      { label: 'Write an email', icon: 'mail', run: () => { S.compose = blankCompose(); S.mailTab = 'write'; go('mail'); } },
+      { label: 'New calendar event', icon: 'cal', run: () => { S.ev = null; S.calTab = 'edit'; go('calendar'); } },
+      { label: 'Directions…', icon: 'pin', run: () => { S.maps.tab = 'dir'; go('maps'); } },
       { label: 'Add a task', icon: 'tasks', run: () => { go('tasks'); setTimeout(() => { const t = document.getElementById('nt-title'); if (t) t.focus(); }, 80); } },
       ...SCREENS.map((s) => ({ label: 'Go to ' + s.label, icon: s.icon, run: () => go(s.id) })),
       { label: 'Go to Settings', icon: 'settings', run: () => go('settings') },
@@ -1111,6 +1614,11 @@
 
   desk.on('claude:event', onClaudeEvent);
   desk.on('win:state', (s) => { S.maximized = s.maximized; });
+  desk.on('notify:click', (r) => {
+    if (!r) return;
+    if (r.screen === 'mail') { S.mail.label = 'INBOX'; S.mail.q = ''; go('mail'); loadMail(true); if (r.thread) openThread({ id: r.thread }); }
+    else if (r.screen === 'calendar') { S.cal.sel = r.event; S.calTab = 'event'; go('calendar'); }
+  });
 
   // ---------- boot ----------
   (async () => {
@@ -1122,8 +1630,12 @@
     if (!S.google.connected && S.screen === 'home' && !S.chats.length && !S.google.hasClient) S.setSec = 'google';
     render();
     checkClaude();
-    loadFor('home');
+    loadFor(S.screen);
     // Keep mail and calendar fresh while the app is open.
-    setInterval(() => { if (S.google.connected) { loadMail(); loadCal(); } }, 90000);
+    try { S.maps.key = await call('maps:getKey'); } catch {}
+    pollUnread();
+    loadCal();
+    setInterval(() => { if (S.google.connected) { pollUnread(); loadCal(); if (S.screen === 'mail') loadMail(); } }, 90000);
+    setInterval(checkReminders, 30000);
   })();
 })();
