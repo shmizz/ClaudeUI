@@ -37,7 +37,7 @@ window.Sounds = (() => {
       const k = c.createBufferSource(); k.buffer = thockNoise; k.playbackRate.value = 1.3 * r;
       const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 3800 * r; bp.Q.value = 1.4;
       const kg = c.createGain();
-      kg.gain.setValueAtTime(0.0001, t); kg.gain.exponentialRampToValueAtTime(0.5, t + 0.001); kg.gain.exponentialRampToValueAtTime(0.0001, t + 0.012);
+      kg.gain.setValueAtTime(0.0001, t); kg.gain.exponentialRampToValueAtTime(0.7, t + 0.0008); kg.gain.exponentialRampToValueAtTime(0.0001, t + 0.012);
       k.connect(bp).connect(kg).connect(out); k.start(t); k.stop(t + 0.03);
     } catch {}
   }
@@ -56,15 +56,21 @@ window.Sounds = (() => {
       const isSpace = k === ' ', isBack = k === 'Backspace', isEnter = k === 'Enter';
       const n = c.createBufferSource(); n.buffer = noise; n.playbackRate.value = r;
       const f = c.createBiquadFilter(); f.type = isBack ? 'highpass' : 'bandpass';
-      f.frequency.value = (isSpace ? 1300 : isBack ? 3000 : 2600) * r; f.Q.value = 1.1;
+      f.frequency.value = (isSpace ? 2000 : isBack ? 3800 : 3400) * r; f.Q.value = 1.3;
       const g = c.createGain();
-      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(isBack ? 0.12 : 0.22, t + 0.002); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.045);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(isBack ? 0.16 : 0.28, t + 0.0012); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
       n.connect(f).connect(g).connect(out); n.start(t); n.stop(t + 0.06);
+      // sharp click transient
+      const ck = c.createBufferSource(); ck.buffer = noise; ck.playbackRate.value = 1.4 * r;
+      const kf = c.createBiquadFilter(); kf.type = 'highpass'; kf.frequency.value = 4500 * r;
+      const kg = c.createGain();
+      kg.gain.setValueAtTime(0.0001, t); kg.gain.exponentialRampToValueAtTime(isSpace ? 0.18 : 0.3, t + 0.0008); kg.gain.exponentialRampToValueAtTime(0.0001, t + 0.01);
+      ck.connect(kf).connect(kg).connect(out); ck.start(t); ck.stop(t + 0.03);
       if (!isBack) {
         const o = c.createOscillator(); o.type = 'triangle';
-        o.frequency.setValueAtTime((isSpace ? 105 : 150) * r, t); o.frequency.exponentialRampToValueAtTime(70, t + 0.06);
+        o.frequency.setValueAtTime((isSpace ? 140 : 210) * r, t); o.frequency.exponentialRampToValueAtTime(110, t + 0.05);
         const og = c.createGain();
-        og.gain.setValueAtTime(0.0001, t); og.gain.exponentialRampToValueAtTime(isSpace ? 0.2 : 0.13, t + 0.003); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
+        og.gain.setValueAtTime(0.0001, t); og.gain.exponentialRampToValueAtTime(isSpace ? 0.16 : 0.1, t + 0.002); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.05);
         o.connect(og).connect(out); o.start(t); o.stop(t + 0.08);
       }
       if (isEnter) {
