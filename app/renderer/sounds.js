@@ -1,4 +1,4 @@
-// Synthesized sounds: a short tick for buttons, soft typewriter keys
+// Synthesized sounds: a thocky press for buttons, soft typewriter keys
 // for typing (Enter rings a small bell). No audio files.
 window.Sounds = (() => {
   let ctx = null;
@@ -8,16 +8,35 @@ window.Sounds = (() => {
     if (ctx.state === 'suspended') ctx.resume();
     return ctx;
   }
-  function tick() {
+  // Deep "thock" button press: a low, damped body thump plus a muffled
+  // contact click (low-passed noise). release() is the quieter key return.
+  let thockNoise = null;
+  function thock(level, pitch) {
     try {
-      const c = audio(); const t = c.currentTime;
-      const o = c.createOscillator(); const g = c.createGain();
-      o.type = 'square';
-      o.frequency.setValueAtTime(1900, t); o.frequency.exponentialRampToValueAtTime(900, t + 0.02);
-      g.gain.setValueAtTime(0.12, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.03);
-      o.connect(g).connect(c.destination); o.start(t); o.stop(t + 0.04);
+      const c = audio(); const t = c.currentTime + 0.002;
+      if (!thockNoise) {
+        thockNoise = c.createBuffer(1, Math.floor(c.sampleRate * 0.05), c.sampleRate);
+        const d = thockNoise.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 4);
+      }
+      const r = 0.94 + Math.random() * 0.12;
+      const out = c.createGain(); out.gain.value = level; out.connect(c.destination);
+      // body
+      const o = c.createOscillator(); o.type = 'sine';
+      o.frequency.setValueAtTime(pitch * r, t); o.frequency.exponentialRampToValueAtTime(pitch * 0.55 * r, t + 0.07);
+      const og = c.createGain();
+      og.gain.setValueAtTime(0.0001, t); og.gain.exponentialRampToValueAtTime(0.9, t + 0.003); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+      o.connect(og).connect(out); o.start(t); o.stop(t + 0.1);
+      // muffled contact
+      const n = c.createBufferSource(); n.buffer = thockNoise; n.playbackRate.value = r;
+      const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1100 * r; lp.Q.value = 0.8;
+      const ng = c.createGain();
+      ng.gain.setValueAtTime(0.0001, t); ng.gain.exponentialRampToValueAtTime(0.6, t + 0.0015); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.035);
+      n.connect(lp).connect(ng).connect(out); n.start(t); n.stop(t + 0.05);
     } catch {}
   }
+  const tick = () => thock(0.32, 150);
+  const release = () => thock(0.12, 210);
   function key(k) {
     try {
       const c = audio(); const t = c.currentTime + 0.002;
@@ -52,5 +71,5 @@ window.Sounds = (() => {
       }
     } catch {}
   }
-  return { tick, key };
+  return { tick, release, key };
 })();

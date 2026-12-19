@@ -1818,6 +1818,7 @@
       content = [
         h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'Typewriter typing sounds'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.keySounds, onchange: (e) => saveSetting({ keySounds: e.target.checked }) })),
         h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'Button click sounds'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.sounds, onchange: (e) => saveSetting({ sounds: e.target.checked }) })),
+        set('Try the button', h('button', { class: 'gbtn', type: 'button' }, 'Press me')),
         set('Try it', h('input', { id: 'try', class: 'dfield', style: 'width:100%', placeholder: 'Type here to hear the keys…' })),
       ];
     } else if (sec.id === 'look') {
@@ -2017,7 +2018,12 @@
   document.addEventListener('pointerdown', (e) => {
     if (!S.settings.sounds) return;
     const b = e.target.closest && e.target.closest('button, .row, .chk');
-    if (b) window.Sounds.tick();
+    if (b) { window.Sounds.tick(); pressedBtn = b; }
+  });
+  let pressedBtn = null;
+  document.addEventListener('pointerup', () => {
+    if (pressedBtn && S.settings.sounds) window.Sounds.release();
+    pressedBtn = null;
   });
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); S.palOpen ? (S.palOpen = false) : openPalette(); render(); return; }
