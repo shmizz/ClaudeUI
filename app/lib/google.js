@@ -1,20 +1,28 @@
 // Google sign-in (OAuth for desktop apps: loopback redirect + PKCE) and
 // small wrappers over the Calendar, Tasks and Gmail REST APIs.
 // The user supplies their own OAuth client (Desktop app type) in Settings.
+// Several Google accounts can be signed in; calls use the active account
+// unless run inside withAccount(email, fn).
 const http = require('http');
 const crypto = require('crypto');
+const { AsyncLocalStorage } = require('async_hooks');
 const { shell } = require('electron');
 const store = require('./store');
 
+const SETTINGS_SCOPE = 'https://www.googleapis.com/auth/gmail.settings.basic';
 const SCOPES = [
   'openid',
   'email',
   'https://www.googleapis.com/auth/calendar.events',
+  'https://www.googleapis.com/auth/calendar.readonly',
   'https://www.googleapis.com/auth/tasks',
   'https://www.googleapis.com/auth/gmail.modify',
+  SETTINGS_SCOPE,
 ];
 
-let tokens = null; // { access_token, refresh_token, expires_at, email }
+// { active: email, accounts: { [email]: { access_token, refresh_token, expires_at, email, scope } } }
+let book = null;
+const ctx = new AsyncLocalStorage();
 
 function client() {
   const c = store.readSecret('google-client');
@@ -31,15 +39,46 @@ function setClient(clientId, clientSecret) {
 }
 
 function load() {
-  if (!tokens) tokens = store.readSecret('google-tokens');
-  return tokens;
+  if (book) return book;
+  const raw = store.readSecret('google-tokens');
+  if (raw && raw.accounts) book = raw;
+  else if (raw && raw.refresh_token) book = { active: raw.email || 'account', accounts: { [raw.email || 'account']: raw } }; // 0.1/0.2 format
+  else book = { active: '', accounts: {} };
+  return book;
+}
+function saveBook() { store.writeSecret('google-tokens', Object.keys(book.accounts).length ? book : null); }
+
+function cur() {
+  const b = load();
+  const email = ctx.getStore() || b.active;
+  return b.accounts[email] || null;
+}
+
+function withAccount(email, fn) {
+  if (!load().accounts[email]) throw new Error('That Google account is not signed in.');
+  return ctx.run(email, fn);
 }
 
 function status() {
   let hasClient = false;
   try { client(); hasClient = true; } catch {}
-  const t = load();
-  return { hasClient, connected: !!(t && t.refresh_token), email: t ? t.email || '' : '' };
+  const b = load();
+  const t = b.accounts[b.active];
+  return {
+    hasClient,
+    connected: !!(t && t.refresh_token),
+    email: t ? t.email || '' : '',
+    accounts: Object.keys(b.accounts),
+    needsReauth: !!(t && t.scope && !t.scope.includes(SETTINGS_SCOPE)) || !!(t && !t.scope),
+  };
+}
+
+function useAccount(email) {
+  const b = load();
+  if (!b.accounts[email]) throw new Error('That Google account is not signed in.');
+  b.active = email;
+  saveBook();
+  return status();
 }
 
 function b64url(buf) {
@@ -66,6 +105,7 @@ function emailFromIdToken(idToken) {
 }
 
 // Opens the system browser for consent and waits for the redirect on 127.0.0.1.
+// Signing in with another Google account adds it; the same account is refreshed.
 function signIn() {
   const { clientId, clientSecret } = client();
   const verifier = b64url(crypto.randomBytes(48));
@@ -90,13 +130,17 @@ function signIn() {
           grant_type: 'authorization_code', redirect_uri: `http://127.0.0.1:${port}/callback`,
         });
         if (!t.refresh_token) throw new Error('Google did not return a refresh token. Remove the app at myaccount.google.com/permissions and sign in again.');
-        tokens = {
+        const email = emailFromIdToken(t.id_token || '') || 'account';
+        const b = load();
+        b.accounts[email] = {
           access_token: t.access_token,
           refresh_token: t.refresh_token,
           expires_at: Date.now() + (t.expires_in - 60) * 1000,
-          email: emailFromIdToken(t.id_token || ''),
+          email,
+          scope: t.scope || '',
         };
-        store.writeSecret('google-tokens', tokens);
+        b.active = email;
+        saveBook();
         page('Signed in. You can close this tab and go back to the app.');
         finish(null, status());
       } catch (e) {
@@ -124,7 +168,7 @@ function signIn() {
         code_challenge: challenge,
         code_challenge_method: 'S256',
         access_type: 'offline',
-        prompt: 'consent',
+        prompt: 'consent select_account',
         state,
       }).toString();
       shell.openExternal(u.toString());
@@ -132,10 +176,14 @@ function signIn() {
   });
 }
 
-function signOut() {
-  const t = load();
-  tokens = null;
-  store.writeSecret('google-tokens', null);
+// Signs out the active account (or the one given).
+function signOut(email) {
+  const b = load();
+  email = email || b.active;
+  const t = b.accounts[email];
+  delete b.accounts[email];
+  if (b.active === email) b.active = Object.keys(b.accounts)[0] || '';
+  saveBook();
   if (t && t.refresh_token) {
     fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(t.refresh_token), { method: 'POST' }).catch(() => {});
   }
@@ -143,14 +191,15 @@ function signOut() {
 }
 
 async function accessToken() {
-  const t = load();
+  const t = cur();
   if (!t || !t.refresh_token) throw new Error('Sign in to Google in Settings.');
   if (t.access_token && Date.now() < t.expires_at) return t.access_token;
   const { clientId, clientSecret } = client();
   const r = await tokenRequest({ client_id: clientId, client_secret: clientSecret, refresh_token: t.refresh_token, grant_type: 'refresh_token' });
   t.access_token = r.access_token;
   t.expires_at = Date.now() + (r.expires_in - 60) * 1000;
-  store.writeSecret('google-tokens', t);
+  if (r.scope) t.scope = r.scope;
+  saveBook();
   return t.access_token;
 }
 
@@ -163,11 +212,12 @@ async function api(url, { method = 'GET', body, query } = {}) {
     body: body ? JSON.stringify(body) : undefined,
   });
   let res = await doFetch();
-  if (res.status === 401 && tokens) { tokens.expires_at = 0; res = await doFetch(); }
+  if (res.status === 401 && cur()) { cur().expires_at = 0; res = await doFetch(); }
   if (res.status === 204) return {};
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const msg = (data.error && (data.error.message || data.error)) || res.statusText;
+    let msg = (data.error && (data.error.message || data.error)) || res.statusText;
+    if (res.status === 403 && /insufficient|scope/i.test(String(msg))) msg = 'This needs extra permission. Go to Settings > Google account and press Sign in again.';
     throw new Error(`Google (${res.status}): ${msg}`);
   }
   return data;
@@ -533,7 +583,7 @@ async function upload(path, meta, raw) {
     body,
   });
   let res = await doFetch();
-  if (res.status === 401 && tokens) { tokens.expires_at = 0; res = await doFetch(); }
+  if (res.status === 401 && cur()) { cur().expires_at = 0; res = await doFetch(); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`Google (${res.status}): ${(data.error && data.error.message) || res.statusText}`);
   return data;
@@ -558,9 +608,112 @@ function saveDraft(m) {
   return upload('/drafts', { message: m.threadId ? { threadId: String(m.threadId) } : {} }, raw);
 }
 
+// ---------- Drafts ----------
+async function drafts({ pageToken } = {}) {
+  const r = await api(GM + '/drafts', { query: { maxResults: 25, pageToken } });
+  const out = await Promise.all((r.drafts || []).map((d) => {
+    const u = new URL(GM + '/drafts/' + enc(d.id));
+    u.searchParams.set('format', 'metadata');
+    return api(u.toString()).catch(() => null);
+  }));
+  const items = out.filter(Boolean).map((d) => {
+    const hs = (d.message.payload && d.message.payload.headers) || [];
+    return { id: 'draft:' + d.id, draftId: d.id, threadId: d.message.threadId, from: header(hs, 'From'), to: header(hs, 'To'), subject: header(hs, 'Subject') || '(no subject)', date: header(hs, 'Date'), snippet: d.message.snippet || '', count: 1, unread: false, starred: false, labels: ['DRAFT'], draft: true };
+  });
+  return { items, nextPageToken: r.nextPageToken || null };
+}
+
+async function draft(id) {
+  const d = await api(GM + '/drafts/' + enc(id), { query: { format: 'full' } });
+  const m = await parseMessage(d.message);
+  const hs = d.message.payload.headers;
+  return { draftId: d.id, ...m, bcc: header(hs, 'Bcc'), inReplyTo: header(hs, 'In-Reply-To') };
+}
+
+async function updateDraft(id, m) {
+  const raw = buildMime(m);
+  const boundary = 'gdup_' + crypto.randomBytes(12).toString('hex');
+  const meta = { id, message: m.threadId ? { threadId: String(m.threadId) } : {} };
+  const body = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${boundary}\r\nContent-Type: message/rfc822\r\n\r\n`, 'utf8'),
+    Buffer.from(raw, 'utf8'), Buffer.from(`\r\n--${boundary}--`, 'utf8'),
+  ]);
+  const res = await fetch(`${GMU}/drafts/${enc(id)}?uploadType=multipart`, { method: 'PUT', headers: { Authorization: 'Bearer ' + (await accessToken()), 'Content-Type': `multipart/related; boundary=${boundary}` }, body });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`Google (${res.status}): ${(data.error && data.error.message) || res.statusText}`);
+  return data;
+}
+
+async function sendDraft(id, m) {
+  checkMail(m);
+  await updateDraft(id, m);
+  return api(GM + '/drafts/send', { method: 'POST', body: { id } });
+}
+
+function deleteDraft(id) {
+  return api(GM + '/drafts/' + enc(id), { method: 'DELETE' });
+}
+
+// ---------- Labels ----------
+async function ensureLabel(name) {
+  const r = await api(GM + '/labels');
+  const found = (r.labels || []).find((l) => l.name === name);
+  if (found) return found.id;
+  const l = await api(GM + '/labels', { method: 'POST', body: { name, labelListVisibility: 'labelShow', messageListVisibility: 'show' } });
+  return l.id;
+}
+
+function createLabel(name) {
+  name = String(name || '').trim();
+  if (!name) throw new Error('Name the label.');
+  return api(GM + '/labels', { method: 'POST', body: { name, labelListVisibility: 'labelShow', messageListVisibility: 'show' } });
+}
+
+// ---------- Signature (send-as settings) ----------
+async function signature() {
+  const r = await api(GM + '/settings/sendAs');
+  const def = (r.sendAs || []).find((s) => s.isDefault) || (r.sendAs || [])[0];
+  return def ? { email: def.sendAsEmail, name: def.displayName || '', html: def.signature || '' } : { email: '', name: '', html: '' };
+}
+
+async function setSignature(html) {
+  const s = await signature();
+  if (!s.email) throw new Error('No send-as address found.');
+  return api(GM + '/settings/sendAs/' + enc(s.email), { method: 'PATCH', body: { signature: String(html || '') } });
+}
+
+// ---------- Filters ----------
+async function filters() {
+  const r = await api(GM + '/settings/filters');
+  return (r.filter || []).map((f) => ({ id: f.id, criteria: f.criteria || {}, action: f.action || {} }));
+}
+
+// f: { from, to, subject, query, hasAttachment, archive, markRead, star, important, trash, neverSpam, labelId }
+function createFilter(f) {
+  const criteria = {};
+  for (const k of ['from', 'to', 'subject', 'query']) if (String(f[k] || '').trim()) criteria[k] = String(f[k]).trim();
+  if (f.hasAttachment) criteria.hasAttachment = true;
+  if (!Object.keys(criteria).length) throw new Error('Say which mail the filter matches (from, to, subject or words).');
+  const add = []; const remove = [];
+  if (f.labelId) add.push(f.labelId);
+  if (f.star) add.push('STARRED');
+  if (f.important) add.push('IMPORTANT');
+  if (f.trash) add.push('TRASH');
+  if (f.archive) remove.push('INBOX');
+  if (f.markRead) remove.push('UNREAD');
+  if (f.neverSpam) remove.push('SPAM');
+  if (!add.length && !remove.length) throw new Error('Pick at least one thing the filter does.');
+  return api(GM + '/settings/filters', { method: 'POST', body: { criteria, action: { addLabelIds: add, removeLabelIds: remove } } });
+}
+
+function deleteFilter(id) {
+  return api(GM + '/settings/filters/' + enc(id), { method: 'DELETE' });
+}
+
 module.exports = {
-  status, setClient, signIn, signOut,
+  status, setClient, signIn, signOut, useAccount, withAccount,
   calendars, events, createEvent, updateEvent, respond, quickAdd, deleteEvent,
   taskLists, tasks, addTask, setTaskDone, deleteTask,
   labels, unreadCount, threads, thread, attachment, modifyThread, trashThread, send, saveDraft, buildMime,
+  drafts, draft, updateDraft, sendDraft, deleteDraft, ensureLabel, createLabel, signature, setSignature, filters, createFilter, deleteFilter,
 };

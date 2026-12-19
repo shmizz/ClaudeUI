@@ -34,15 +34,20 @@
     { kind: 'text', key: 'b:0', text: 'Done. The tabs now:\n\n- use the paper texture\n- sit **behind** the sheet when inactive\n\n```css\n.ptab{filter:brightness(.62)}\n```' },
     { kind: 'note', text: 'Blocked by your permission mode: Bash. Change it in Settings > Claude Code if you want Claude to run these.' },
   ] }, { id: 'c2', title: 'Plan the calendar view', cwd: 'C:\\Users\\buh\\code\\ClaudeUI', sessionId: '', created: Date.now(), updated: Date.now() - 86400e3, items: [] }];
-  let settings = { cliPath: '', model: 'opus', permissionMode: 'acceptEdits', sounds: false, keySounds: false, texture: 'full', lastScreen: window.__screen || 'home', hiddenCals: [], home: '12 Main St, Springfield', work: '', recentPlaces: ['Taqueria'], notifyMail: true, notifyEvents: true, remindMinutes: 10 };
+  let settings = { cliPath: '', model: 'opus', permissionMode: 'acceptEdits', sounds: false, keySounds: false, texture: 'full', lastScreen: window.__screen || 'home', hiddenCals: [], home: '12 Main St, Springfield', work: '', recentPlaces: ['Taqueria'], notifyMail: true, notifyEvents: true, remindMinutes: 10, undoSeconds: 10, trayOnClose: true, startWithWindows: false };
   const ok = (data) => Promise.resolve({ ok: true, data });
-  const google = window.__noGoogle ? { hasClient: false, connected: false, email: '' } : { hasClient: true, connected: true, email: 'you@gmail.com' };
+  const google = window.__noGoogle ? { hasClient: false, connected: false, email: '', accounts: [], needsReauth: false } : { hasClient: true, connected: true, email: 'you@gmail.com', accounts: ['you@gmail.com', 'work@company.example'], needsReauth: !!window.__reauth };
+  let queue = [];
+  const listeners = {};
+  const emitQ = () => (listeners['queue:changed'] || []).forEach((f) => f(queue));
+  window.__calls = [];
+  const log = (n, a) => { window.__calls.push([n, a]); };
   window.desk = {
     'win:min': () => ok(), 'win:max': () => ok(), 'win:close': () => ok(), 'open:url': () => ok(), 'open:folder': () => ok(),
     'settings:get': () => ok(settings), 'settings:set': (p) => { settings = { ...settings, ...p }; return ok(settings); },
     'chats:list': () => ok(chats), 'chats:save': () => ok(true), 'chats:pickFolder': () => ok(''),
     'claude:version': () => ok({ ok: true, version: '2.1.353 (Claude Code)' }), 'claude:send': () => ok('r1'), 'claude:cancel': () => ok(true),
-    'google:status': () => ok(google), 'google:setClient': () => ok(google), 'google:signIn': () => ok(google), 'google:signOut': () => ok(google),
+    'google:status': () => ok(google), 'google:setClient': () => ok(google), 'google:signIn': () => ok(google), 'google:signOut': () => ok(google), 'google:use': (e) => { google.email = e; return ok(google); },
     'cal:calendars': () => ok(cals), 'cal:events': () => ok(events), 'cal:create': () => ok({ id: 'e9' }), 'cal:update': () => ok({ id: 'e1' }), 'cal:respond': () => ok({}), 'cal:quickAdd': () => ok({ id: 'e9' }), 'cal:delete': () => ok({}),
     'tasks:lists': () => ok([{ id: 'l1', title: 'My Tasks' }, { id: 'l2', title: 'Errands' }]), 'tasks:list': () => ok(tasks), 'tasks:add': (l, t) => ok({ id: 'tn', ...t }), 'tasks:done': () => ok({}), 'tasks:delete': () => ok({}),
     'mail:labels': () => ok([{ id: 'INBOX', name: 'Inbox', system: true }, { id: 'SENT', name: 'Sent', system: true }, { id: 'DRAFT', name: 'Draft', system: true }, { id: 'SPAM', name: 'Spam', system: true }, { id: 'TRASH', name: 'Trash', system: true }, { id: 'L1', name: 'Receipts', system: false }]),
@@ -50,8 +55,20 @@
     'mail:threads': (o) => ok({ items: (o && o.q === 'is:unread') ? mail.filter((m) => m.unread) : mail.map((m, i) => ({ ...m, count: i === 1 ? 3 : 1, labels: ['INBOX'] })), nextPageToken: 'p2' }),
     'mail:thread': (id) => { const m = mail.find((x) => x.id === id) || mail[1]; const mk = (n, from, html) => ({ ...m, id: m.id + n, from, to: 'you@gmail.com', cc: '', html, text: '', messageId: '<' + n + '@x>', references: '', attachments: n === 3 ? [{ id: 'a1', name: 'menu.pdf', mimeType: 'application/pdf', size: 182000 }, { id: 'a2', name: 'map.png', mimeType: 'image/png', size: 2400000 }] : [], labels: ['INBOX'] }); return ok({ id, labels: ['INBOX', 'STARRED'], unread: false, starred: true, messages: [mk(1, m.from, '<p>Hey, lunch Friday?</p>'), mk(2, 'You <you@gmail.com>', '<p>Sure! Where?</p>'), mk(3, m.from, '<h2 style="color:#333">Tacos!</h2><p>Want to grab <b>tacos</b> at 12:30? Menu attached.</p><script>document.body.innerHTML="HACKED"</script>')] }); },
     'mail:modify': () => ok({}), 'mail:trash': () => ok({}), 'mail:pickFiles': () => ok([{ id: 'f1', name: 'notes.txt', size: 1200 }]),
-    'mail:send': () => ok({}), 'mail:draft': () => ok({}), 'mail:saveAttachment': () => ok(''), 'mail:openAttachment': () => ok(''), 'open:showItem': () => ok(),
+    'mail:send': (m) => { log('send', m); return ok({}); }, 'mail:draft': (m) => { log('draft', m); return ok({ id: 'd9' }); },
+    'mail:drafts': () => ok({ items: [{ id: 'draft:d1', draftId: 'd1', threadId: 'th9', from: 'you@gmail.com', to: 'sam@example.com', subject: 'Trip plan', date: now.toUTCString(), snippet: 'Day one we drive…', count: 1, unread: false, starred: false, labels: ['DRAFT'], draft: true }], nextPageToken: null }),
+    'mail:getDraft': (id) => ok({ draftId: id, id: 'dm1', threadId: '', to: 'sam@example.com', cc: '', bcc: '', subject: 'Trip plan', html: '<p>Day one we <b>drive</b>.</p><script>alert(1)</script><a href="javascript:alert(1)">bad</a><img src="x" onerror="alert(1)">', text: '', references: '', inReplyTo: '', attachments: [] }),
+    'mail:deleteDraft': () => ok({}), 'mail:createLabel': (n) => ok({ id: 'L9', name: n }),
+    'mail:signature': () => ok({ email: 'you@gmail.com', name: 'You', html: '<b>Buh</b><br>Gear Desk user' }), 'mail:setSignature': (h) => { log('sig', h); return ok({}); },
+    'mail:filters': () => ok([{ id: 'f1', criteria: { from: 'alerts@bank.example' }, action: { addLabelIds: ['L1'], removeLabelIds: ['INBOX'] } }]),
+    'mail:createFilter': (f) => { log('filter', f); return ok({ id: 'f2' }); }, 'mail:deleteFilter': () => ok({}),
+    'mail:pollAll': () => ok({ 'you@gmail.com': { count: 2, items: mail.filter((m) => m.unread) }, 'work@company.example': { count: 1, items: [mail[2]] } }),
+    'mail:snooze': (o) => { log('snooze', o); queue.push({ id: 'q' + queue.length, kind: 'snooze', at: o.at, account: google.email, subject: o.subject, to: '', threadId: o.threadId, error: '' }); emitQ(); return ok({}); },
+    'queue:list': () => ok(queue),
+    'queue:send': (o) => { log('queue', o); const it = { id: 'q' + queue.length, kind: 'send', at: o.at, account: google.email, subject: o.mail.subject, to: o.mail.to, threadId: '', error: '' }; queue.push(it); emitQ(); return ok(it); },
+    'queue:cancel': (id) => { const it = queue.find((x) => x.id === id); queue = queue.filter((x) => x.id !== id); emitQ(); return ok({ ...it, mail: { to: it.to, subject: it.subject, html: '<p>back</p>', attach: [] } }); },
+    'win:badge': (n) => { window.__badge = n; return ok(); }, 'mail:saveAttachment': () => ok(''), 'mail:openAttachment': () => ok(''), 'open:showItem': () => ok(),
     'maps:getKey': () => ok(window.__mapsKey || ''), 'maps:setKey': () => ok(true), 'notify': (n) => { (window.__notes = window.__notes || []).push(n); return ok(true); },
-    on: () => () => {},
+    on: (ch, f) => { (listeners[ch] = listeners[ch] || []).push(f); return () => {}; },
   };
 })();

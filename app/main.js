@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, session, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, session, Notification, Tray, Menu, nativeImage } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -8,6 +8,10 @@ const google = require('./lib/google');
 const claude = require('./lib/claude');
 
 let win = null;
+let tray = null;
+let quitting = false;
+let trayHintShown = false;
+const startHidden = process.argv.includes('--hidden');
 const runs = new Map(); // chat id -> Run
 
 const DEFAULT_SETTINGS = {
@@ -25,6 +29,9 @@ const DEFAULT_SETTINGS = {
   notifyMail: true,
   notifyEvents: true,
   remindMinutes: 10,
+  trayOnClose: true,
+  startWithWindows: false,
+  undoSeconds: 10,
 };
 
 function settings() {
@@ -40,6 +47,7 @@ function createWindow() {
     minWidth: 1100,
     minHeight: 700,
     frame: false,
+    show: !startHidden,
     backgroundColor: '#1d2219',
     title: 'Gear Desk',
     icon: path.join(__dirname, 'build', 'icon.png'),
@@ -49,6 +57,7 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: true,
+      backgroundThrottling: false, // keep checking mail while hidden in the tray
     },
   });
   if (s.maximized) win.maximize();
@@ -57,7 +66,17 @@ function createWindow() {
     if (!win || win.isDestroyed()) return;
     store.write('window', { ...win.getNormalBounds(), maximized: win.isMaximized() });
   };
-  win.on('close', save);
+  win.on('close', (e) => {
+    save();
+    if (!quitting && settings().trayOnClose) {
+      e.preventDefault();
+      win.hide();
+      if (!trayHintShown && Notification.isSupported()) {
+        trayHintShown = true;
+        new Notification({ title: 'Gear Desk is still running', body: 'It keeps checking mail in the tray. Right-click the tray icon to quit.', icon: path.join(__dirname, 'build', 'icon.png') }).show();
+      }
+    }
+  });
   win.on('maximize', () => win.webContents.send('win:state', { maximized: true }));
   win.on('unmaximize', () => win.webContents.send('win:state', { maximized: false }));
   // Never navigate the app window away; open web links in the browser.
@@ -65,6 +84,28 @@ function createWindow() {
     if (!url.startsWith('file://')) { e.preventDefault(); openSafe(url); }
   });
   win.webContents.setWindowOpenHandler(({ url }) => { openSafe(url); return { action: 'deny' }; });
+}
+
+function showWindow(route) {
+  if (!win || win.isDestroyed()) createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (route) win.webContents.send('notify:click', route);
+}
+
+function createTray() {
+  const img = nativeImage.createFromPath(path.join(__dirname, 'build', 'icon.png')).resize({ width: 16, height: 16 });
+  tray = new Tray(img);
+  tray.setToolTip('Gear Desk');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open Gear Desk', click: () => showWindow() },
+    { label: 'Write an email', click: () => showWindow({ screen: 'compose' }) },
+    { label: 'Check mail now', click: () => win && win.webContents.send('notify:click', { screen: 'poll' }) },
+    { type: 'separator' },
+    { label: 'Quit', click: () => { quitting = true; app.quit(); } },
+  ]));
+  tray.on('click', () => showWindow());
 }
 
 function openSafe(url) {
@@ -95,6 +136,9 @@ handle('settings:set', (patch) => {
   if (!claude.MODES.includes(next.permissionMode)) next.permissionMode = 'acceptEdits';
   if (!claude.MODELS.includes(next.model)) next.model = '';
   store.write('settings', next);
+  if ('startWithWindows' in (patch || {})) {
+    try { app.setLoginItemSettings({ openAtLogin: !!next.startWithWindows, args: ['--hidden'] }); } catch {}
+  }
   return next;
 });
 
@@ -123,7 +167,8 @@ handle('claude:cancel', (chatId) => { const r = runs.get(chatId); if (r) r.cance
 handle('google:status', () => google.status());
 handle('google:setClient', ({ clientId, clientSecret }) => { google.setClient(clientId, clientSecret); return google.status(); });
 handle('google:signIn', () => google.signIn());
-handle('google:signOut', () => google.signOut());
+handle('google:signOut', (email) => google.signOut(email));
+handle('google:use', (email) => google.useAccount(email));
 handle('cal:calendars', () => google.calendars());
 handle('cal:events', (o) => google.events(o));
 handle('cal:create', (d) => google.createEvent(d));
@@ -168,14 +213,155 @@ async function resolveFiles(list) {
       if (!p) throw new Error('An attachment is missing. Attach it again.');
       const ext = path.extname(p).slice(1).toLowerCase();
       files.push({ name: path.basename(p), mimeType: MIME[ext] || 'application/octet-stream', data: await fs.promises.readFile(p) });
+    } else if (a.kind === 'path') {
+      const ext = path.extname(a.path).slice(1).toLowerCase();
+      files.push({ name: path.basename(a.path), mimeType: MIME[ext] || 'application/octet-stream', data: await fs.promises.readFile(a.path) });
     } else if (a.kind === 'gmail') {
       files.push({ name: a.name, mimeType: a.mimeType || 'application/octet-stream', data: await google.attachment(a.msgId, a.attId) });
     }
   }
   return files;
 }
-handle('mail:send', async (m) => google.send({ ...m, files: await resolveFiles(m.attach) }));
-handle('mail:draft', async (m) => google.saveDraft({ ...m, files: await resolveFiles(m.attach) }));
+const noPaths = (m) => { if ((m.attach || []).some((a) => a.kind === 'path')) throw new Error('Attach files with the Attach button.'); return m; };
+handle('mail:send', async (m) => (noPaths(m).draftId
+  ? google.sendDraft(m.draftId, { ...m, files: await resolveFiles(m.attach) })
+  : google.send({ ...m, files: await resolveFiles(m.attach) })));
+handle('mail:draft', async (m) => (noPaths(m).draftId
+  ? google.updateDraft(m.draftId, { ...m, files: await resolveFiles(m.attach) })
+  : google.saveDraft({ ...m, files: await resolveFiles(m.attach) })));
+handle('mail:drafts', (o) => google.drafts(o));
+handle('mail:getDraft', (id) => google.draft(id));
+handle('mail:deleteDraft', (id) => google.deleteDraft(id));
+handle('mail:createLabel', (name) => google.createLabel(name));
+handle('mail:signature', () => google.signature());
+handle('mail:setSignature', (html) => google.setSignature(html));
+handle('mail:filters', () => google.filters());
+handle('mail:createFilter', (f) => google.createFilter(f));
+handle('mail:deleteFilter', (id) => google.deleteFilter(id));
+// Unread inbox for every signed-in account (for notifications).
+handle('mail:pollAll', async () => {
+  const out = {};
+  for (const email of google.status().accounts) {
+    try {
+      out[email] = await google.withAccount(email, async () => {
+        const [count, r] = await Promise.all([google.unreadCount(), google.threads({ label: 'INBOX', q: 'is:unread' })]);
+        return { count, items: r.items };
+      });
+    } catch (e) { out[email] = { error: e.message }; }
+  }
+  return out;
+});
+
+// ---------- send later / undo send / snooze (kept by this app; Gmail's API has no such feature) ----------
+const SNOOZE_LABEL = 'Snoozed (Gear Desk)';
+let queueTimer = null;
+const readQueue = () => store.read('queue', []);
+const writeQueue = (q) => { store.write('queue', q); if (win && !win.isDestroyed()) win.webContents.send('queue:changed', q.map(publicItem)); };
+const publicItem = (it) => ({ id: it.id, kind: it.kind, at: it.at, account: it.account, subject: it.subject || '', to: it.mail ? it.mail.to : '', threadId: it.threadId || '', error: it.error || '' });
+
+function scheduleQueue() {
+  clearTimeout(queueTimer);
+  const q = readQueue();
+  if (!q.length) return;
+  const next = Math.min(...q.map((it) => it.retryAt || it.at));
+  queueTimer = setTimeout(runQueue, Math.max(200, Math.min(next - Date.now(), 2 ** 31 - 1)));
+}
+
+async function runQueue() {
+  const now = Date.now();
+  const due = readQueue().filter((it) => (it.retryAt || it.at) <= now);
+  for (const it of due) {
+    try {
+      await google.withAccount(it.account, async () => {
+        if (it.kind === 'send') {
+          const m = { ...it.mail, files: await resolveFiles(it.mail.attach) };
+          if (m.draftId) await google.sendDraft(m.draftId, m); else await google.send(m);
+        } else if (it.kind === 'snooze') {
+          const lbl = await google.ensureLabel(SNOOZE_LABEL);
+          await google.modifyThread(it.threadId, ['INBOX', 'UNREAD'], [lbl]);
+        }
+      });
+      writeQueue(readQueue().filter((x) => x.id !== it.id));
+      if (it.kind === 'snooze') notifyMain('Snoozed email is back', it.subject || '', { screen: 'mail', thread: it.threadId, account: it.account });
+      else if (it.scheduled) notifyMain('Scheduled email sent', it.subject || '', null);
+    } catch (e) {
+      const q = readQueue();
+      const x = q.find((y) => y.id === it.id);
+      if (x) {
+        if (!x.error) notifyMain(it.kind === 'send' ? 'Could not send email' : 'Could not unsnooze email', e.message, { screen: 'mail' });
+        x.error = e.message;
+        x.retryAt = Date.now() + 5 * 60 * 1000;
+        writeQueue(q);
+      }
+    }
+  }
+  scheduleQueue();
+}
+
+function notifyMain(title, body, route) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body: String(body || '').slice(0, 300), icon: path.join(__dirname, 'build', 'icon.png') });
+  n.on('click', () => showWindow(route));
+  n.show();
+}
+
+handle('queue:list', () => readQueue().map(publicItem));
+handle('queue:send', async ({ mail, at, scheduled }) => {
+  noPaths(mail);
+  const account = google.status().email;
+  if (!account) throw new Error('Sign in to Google first.');
+  // Picked files are remembered by path so the send works after a restart.
+  const attach = (mail.attach || []).map((a) => {
+    if (a.kind !== 'file') return a;
+    const p = picked.get(a.id);
+    if (!p) throw new Error('An attachment is missing. Attach it again.');
+    return { kind: 'path', path: p, name: a.name, size: a.size };
+  });
+  const it = { id: crypto.randomUUID(), kind: 'send', at: Number(at) || Date.now(), account, scheduled: !!scheduled, subject: mail.subject || '(no subject)', mail: { ...mail, attach } };
+  writeQueue([...readQueue(), it]);
+  scheduleQueue();
+  return publicItem(it);
+});
+handle('queue:cancel', async (id) => {
+  const q = readQueue();
+  const it = q.find((x) => x.id === id);
+  if (!it) throw new Error('Too late, it already went.');
+  writeQueue(q.filter((x) => x.id !== id));
+  scheduleQueue();
+  if (it.kind === 'snooze') {
+    await google.withAccount(it.account, async () => {
+      const lbl = await google.ensureLabel(SNOOZE_LABEL);
+      await google.modifyThread(it.threadId, ['INBOX'], [lbl]);
+    });
+  }
+  if (it.mail) {
+    // Give picked files back to the compose box.
+    it.mail.attach = (it.mail.attach || []).map((a) => {
+      if (a.kind !== 'path') return a;
+      const nid = crypto.randomUUID();
+      picked.set(nid, a.path);
+      return { kind: 'file', id: nid, name: a.name, size: a.size };
+    });
+  }
+  return it;
+});
+handle('mail:snooze', async ({ threadId, at, subject }) => {
+  if (!(Number(at) > Date.now())) throw new Error('Pick a time in the future.');
+  const account = google.status().email;
+  const lbl = await google.ensureLabel(SNOOZE_LABEL);
+  await google.modifyThread(threadId, [lbl], ['INBOX']);
+  const it = { id: crypto.randomUUID(), kind: 'snooze', at: Number(at), account, threadId, subject: subject || '' };
+  writeQueue([...readQueue().filter((x) => !(x.kind === 'snooze' && x.threadId === threadId)), it]);
+  scheduleQueue();
+  return publicItem(it);
+});
+handle('win:badge', (count, dataUrl) => {
+  if (tray) tray.setToolTip(count ? `Gear Desk · ${count} unread` : 'Gear Desk');
+  if (win && !win.isDestroyed() && process.platform === 'win32') {
+    win.setOverlayIcon(count && dataUrl ? nativeImage.createFromDataURL(dataUrl) : null, count ? `${count} unread` : '');
+  }
+});
+
 handle('mail:saveAttachment', async (msgId, attId, name) => {
   const r = await dialog.showSaveDialog(win, { defaultPath: path.join(app.getPath('downloads'), safeName(name)) });
   if (r.canceled || !r.filePath) return '';
@@ -209,22 +395,24 @@ handle('maps:setKey', (key) => {
 handle('notify', ({ title, body, route }) => {
   if (!Notification.isSupported()) return false;
   const n = new Notification({ title: String(title).slice(0, 120), body: String(body || '').slice(0, 300), icon: path.join(__dirname, 'build', 'icon.png'), silent: false });
-  n.on('click', () => {
-    if (!win || win.isDestroyed()) return;
-    if (win.isMinimized()) win.restore();
-    win.show(); win.focus();
-    win.webContents.send('notify:click', route || null);
-  });
+  n.on('click', () => showWindow(route || null));
   n.show();
   return true;
 });
 
-app.whenReady().then(() => {
-  if (process.platform === 'win32') app.setAppUserModelId('local.geardesk.app');
-  // Block every permission request (camera, mic, notifications...) from page content.
-  session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
-  createWindow();
-});
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => showWindow());
+  app.whenReady().then(() => {
+    if (process.platform === 'win32') app.setAppUserModelId('local.geardesk.app');
+    // Block every permission request (camera, mic, notifications...) from page content.
+    session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+    createWindow();
+    createTray();
+    scheduleQueue();
+  });
+}
 
-app.on('before-quit', () => { for (const r of runs.values()) r.cancel(); });
-app.on('window-all-closed', () => app.quit());
+app.on('before-quit', () => { quitting = true; for (const r of runs.values()) r.cancel(); });
+app.on('window-all-closed', () => { if (!settings().trayOnClose) app.quit(); });

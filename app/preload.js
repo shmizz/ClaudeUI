@@ -12,12 +12,15 @@ const names = [
   'mail:labels', 'mail:unread', 'mail:threads', 'mail:thread', 'mail:modify', 'mail:trash', 'mail:pickFiles',
   'mail:send', 'mail:draft', 'mail:saveAttachment', 'mail:openAttachment', 'open:showItem',
   'maps:getKey', 'maps:setKey', 'notify',
+  'google:use', 'mail:drafts', 'mail:getDraft', 'mail:deleteDraft', 'mail:createLabel', 'mail:signature', 'mail:setSignature',
+  'mail:filters', 'mail:createFilter', 'mail:deleteFilter', 'mail:pollAll', 'mail:snooze',
+  'queue:list', 'queue:send', 'queue:cancel', 'win:badge',
 ];
 const api = {};
 for (const n of names) api[n] = call(n);
 
 api.on = (channel, fn) => {
-  if (!['claude:event', 'win:state', 'notify:click'].includes(channel)) return () => {};
+  if (!['claude:event', 'win:state', 'notify:click', 'queue:changed'].includes(channel)) return () => {};
   const h = (_e, data) => fn(data);
   ipcRenderer.on(channel, h);
   return () => ipcRenderer.removeListener(channel, h);

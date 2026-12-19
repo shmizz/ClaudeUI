@@ -88,6 +88,7 @@
     maps: { key: '', q: '', from: '', to: '', mode: 'driving', tab: 'map', shown: null, keyDraft: '' },
     setSec: 'claude', gClient: { id: '', secret: '' }, busy: {},
     palOpen: false, palQ: '', palIx: 0, toast: null, maximized: false,
+    queue: [], signature: null, unreadTotal: 0, linkOpen: false, linkUrl: '', laterOpen: false, laterAt: '', labelOpen: false, labelName: '', filterDraft: null, filters: null,
   };
 
   // ---------- helpers ----------
@@ -144,10 +145,10 @@
   }
 
   let toastTimer = null;
-  function toast(text, err) {
-    S.toast = { text, err: !!err };
+  function toast(text, err, action, ms) {
+    S.toast = { text, err: !!err, action: action || null };
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { S.toast = null; render(); }, err ? 7000 : 3500);
+    toastTimer = setTimeout(() => { S.toast = null; render(); }, ms || (err ? 7000 : action ? 8000 : 3500));
     render();
   }
 
@@ -169,6 +170,8 @@
     const ae = document.activeElement;
     const focusId = ae && ae.id ? ae.id : null;
     const sel = focusId && 'selectionStart' in ae ? [ae.selectionStart, ae.selectionEnd] : null;
+    const ceSel = ae && ae.isContentEditable && getSelection().rangeCount ? getSelection().getRangeAt(0).cloneRange() : null;
+    const ceTop = ae && ae.isContentEditable ? ae.scrollTop : 0;
     const scrolls = {};
     root.querySelectorAll('[data-scroll]').forEach((el) => {
       scrolls[el.dataset.scroll] = { top: el.scrollTop, atBottom: el.scrollHeight - el.scrollTop - el.clientHeight < 40 };
@@ -184,6 +187,7 @@
     if (focusId) {
       const el = document.getElementById(focusId);
       if (el) { el.focus({ preventScroll: true }); if (sel && 'setSelectionRange' in el) { try { el.setSelectionRange(sel[0], sel[1]); } catch {} } }
+      if (el && ceSel && el.isContentEditable) { const g = getSelection(); g.removeAllRanges(); g.addRange(ceSel); el.scrollTop = ceTop; }
     }
     const comp = document.getElementById('composer');
     if (comp) autosize(comp);
@@ -258,7 +262,8 @@
       h('div', { class: 'body' }, Rail(), h('div', { class: 'main' }, ...Screen())),
       StatusBar(),
       S.palOpen ? Palette() : null,
-      S.toast ? h('div', { class: 'toast card' + (S.toast.err ? ' err' : ''), role: 'status' }, S.toast.text) : null,
+      S.toast ? h('div', { class: 'toast card' + (S.toast.err ? ' err' : ''), role: 'status' }, S.toast.text,
+        S.toast.action ? h('button', { class: 'gbtn sm', type: 'button', style: 'margin-left:12px', onclick: () => { const a = S.toast.action; S.toast = null; a.run(); render(); } }, S.toast.action.label) : null) : null,
     );
   }
 
@@ -269,6 +274,8 @@
       h('span', { style: 'color:#7d7b72' }, '/'),
       h('span', { class: 'hd', style: 'font-size:16px;font-weight:500;color:#c9c7bd' }, name),
       h('button', { class: 'srch', type: 'button', onclick: () => openPalette() }, icon('search', 15), 'Search or run a command', h('span', { class: 'kbd' }, 'Ctrl K')),
+      (S.google.accounts || []).length > 1 ? h('select', { class: 'dfield', style: 'min-height:28px;max-width:220px;font-size:14px', 'aria-label': 'Google account', onchange: (e) => switchAccount(e.target.value) },
+        S.google.accounts.map((a) => h('option', { value: a, selected: a === S.google.email ? 'selected' : null }, a))) : null,
       h('button', { class: 'gbtn sm', type: 'button', title: 'Claude model (Settings)', onclick: () => { S.setSec = 'claude'; go('settings'); } }, modelLabel()),
       h('button', { class: 'wbtn', type: 'button', 'aria-label': 'Minimize', onclick: () => desk['win:min']() }, icon('min', 14)),
       h('button', { class: 'wbtn', type: 'button', 'aria-label': 'Maximize', onclick: () => desk['win:max']() }, icon('max', 12)),
@@ -406,7 +413,8 @@
     S.mail.loading = true; S.mail.err = ''; render();
     try {
       if (!S.mail.labels) S.mail.labels = await call('mail:labels').catch(() => null);
-      const r = await call('mail:threads', { label: S.mail.label, q: S.mail.q, pageToken: more ? S.mail.next : undefined });
+      const page = more ? S.mail.next : undefined;
+      const r = S.mail.label === 'DRAFT' && !S.mail.q ? await call('mail:drafts', { pageToken: page }) : await call('mail:threads', { label: S.mail.label, q: S.mail.q, pageToken: page });
       S.mail.items = more ? [...(S.mail.items || []), ...r.items] : r.items;
       S.mail.next = r.nextPageToken;
       S.mail.loadedAt = Date.now();
@@ -420,18 +428,42 @@
   async function pollUnread() {
     if (!S.google.connected) return;
     try {
-      const [count, r] = await Promise.all([call('mail:unread'), call('mail:threads', { label: 'INBOX', q: 'is:unread' })]);
-      S.mail.unread = count;
-      S.mail.unreadItems = r.items;
-      const fresh = r.items.filter((t) => !seenUnread.has(t.id));
-      r.items.forEach((t) => seenUnread.add(t.id));
-      if (unreadSeeded && fresh.length && S.settings.notifyMail) {
-        if (fresh.length === 1) desk.notify({ title: nameOf(fresh[0].from), body: decodeEntities(fresh[0].subject), route: { screen: 'mail', thread: fresh[0].id } });
-        else desk.notify({ title: `${fresh.length} new emails`, body: fresh.slice(0, 3).map((t) => nameOf(t.from) + ': ' + decodeEntities(t.subject)).join('\n'), route: { screen: 'mail' } });
+      const all = await call('mail:pollAll');
+      const multi = Object.keys(all).length > 1;
+      let total = 0;
+      for (const [email, r] of Object.entries(all)) {
+        if (r.error) continue;
+        total += r.count;
+        if (email === S.google.email) { S.mail.unread = r.count; S.mail.unreadItems = r.items; }
+        const fresh = r.items.filter((t) => !seenUnread.has(email + t.id));
+        r.items.forEach((t) => seenUnread.add(email + t.id));
+        if (unreadSeeded && fresh.length && S.settings.notifyMail) {
+          const tag = multi ? ` · ${email}` : '';
+          if (fresh.length === 1) desk.notify({ title: nameOf(fresh[0].from) + tag, body: decodeEntities(fresh[0].subject) + '\n' + decodeEntities(fresh[0].snippet).slice(0, 120), route: { screen: 'mail', thread: fresh[0].id, account: email } });
+          else desk.notify({ title: `${fresh.length} new emails${tag}`, body: fresh.slice(0, 3).map((t) => nameOf(t.from) + ': ' + decodeEntities(t.subject)).join('\n'), route: { screen: 'mail', account: email } });
+        }
       }
+      S.unreadTotal = total;
+      setBadge(total);
       unreadSeeded = true;
       render();
     } catch {}
+  }
+
+  let lastBadge = -1;
+  function setBadge(n) {
+    if (n === lastBadge) return;
+    lastBadge = n;
+    let url = '';
+    if (n) {
+      const c = document.createElement('canvas'); c.width = c.height = 32;
+      const g = c.getContext('2d');
+      g.fillStyle = '#b3261e'; g.beginPath(); g.arc(16, 16, 15, 0, Math.PI * 2); g.fill();
+      g.fillStyle = '#fff'; g.font = 'bold 18px "Barlow Condensed", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(n > 99 ? '99+' : String(n), 16, 17);
+      url = c.toDataURL('image/png');
+    }
+    desk['win:badge'](n, url);
   }
 
   // Event reminders.
@@ -1098,9 +1130,97 @@
   // =====================================================================
   // MAIL (Gmail)
   // =====================================================================
-  const blankCompose = () => ({ mode: 'new', to: '', cc: '', bcc: '', showCc: false, subject: '', body: '', threadId: '', inReplyTo: '', references: '', attach: [] });
+  const blankCompose = () => ({ mode: 'new', to: '', cc: '', bcc: '', showCc: false, subject: '', body: '', html: sigBlock(), threadId: '', inReplyTo: '', references: '', attach: [], draftId: '' });
+
+  // ---------- safe HTML for the editor (drafts, signatures from Gmail) ----------
+  const ALLOWED = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'S', 'STRIKE', 'BR', 'P', 'DIV', 'SPAN', 'UL', 'OL', 'LI', 'A', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'PRE', 'CODE', 'IMG', 'TABLE', 'TBODY', 'TR', 'TD', 'TH', 'FONT', 'HR']);
+  function sanitizeHtml(html) {
+    const doc = new DOMParser().parseFromString('<div>' + String(html || '') + '</div>', 'text/html');
+    const rootEl = doc.body.firstChild;
+    (function walk(node) {
+      for (const el of [...node.children]) {
+        if (!ALLOWED.has(el.tagName)) {
+          if (['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'TEMPLATE', 'HEAD', 'META', 'LINK', 'SVG', 'MATH', 'FORM', 'INPUT', 'BUTTON', 'TEXTAREA', 'SELECT'].includes(el.tagName)) { el.remove(); continue; }
+          walk(el);
+          el.replaceWith(...el.childNodes);
+          continue;
+        }
+        for (const a of [...el.attributes]) {
+          const keep = (el.tagName === 'A' && a.name === 'href' && /^(https?:|mailto:)/i.test(a.value)) ||
+            (el.tagName === 'IMG' && a.name === 'src' && /^https:/i.test(a.value)) ||
+            (el.tagName === 'IMG' && (a.name === 'width' || a.name === 'height' || a.name === 'alt') && /^[\w .%-]*$/.test(a.value));
+          if (!keep) el.removeAttribute(a.name);
+        }
+        if (el.tagName === 'A') { el.setAttribute('target', '_blank'); el.setAttribute('rel', 'noreferrer'); }
+        walk(el);
+      }
+    })(rootEl);
+    return rootEl.innerHTML;
+  }
+  const escText = (t) => String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const textToHtml = (t) => escText(t).replace(/\r?\n/g, '<br>');
+  function sigBlock() {
+    return S.signature && S.signature.html ? '<br><br><div class="gd-sig">-- <br>' + sanitizeHtml(S.signature.html) + '</div>' : '';
+  }
+
+  // One editor element per compose, kept across re-renders so typing isn't lost.
+  let editorEl = null;
+  let editorFor = null;
+  function Editor(c) {
+    if (!editorEl || editorFor !== c) {
+      editorEl = h('div', { id: 'c-editor', class: 'field prose editor', contenteditable: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Message', spellcheck: 'true' });
+      editorEl.innerHTML = c.html || '';
+      editorEl.addEventListener('input', () => { c.html = editorEl.innerHTML; });
+      editorEl.addEventListener('paste', (e) => {
+        e.preventDefault();
+        const html = e.clipboardData.getData('text/html');
+        if (html) document.execCommand('insertHTML', false, sanitizeHtml(html));
+        else document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+      });
+      editorFor = c;
+    }
+    return editorEl;
+  }
+  let savedRange = null;
+  function fmtBtn(label, title, run) {
+    return h('button', { class: 'fbtn', type: 'button', title, 'aria-label': title, onmousedown: (e) => { e.preventDefault(); run(); if (editorEl) S.compose.html = editorEl.innerHTML; } }, label);
+  }
+  function Toolbar() {
+    const ex = (cmd, val) => () => document.execCommand(cmd, false, val);
+    return h('div', { class: 'ftool' },
+      fmtBtn(h('b', null, 'B'), 'Bold (Ctrl+B)', ex('bold')),
+      fmtBtn(h('i', null, 'I'), 'Italic (Ctrl+I)', ex('italic')),
+      fmtBtn(h('u', null, 'U'), 'Underline (Ctrl+U)', ex('underline')),
+      fmtBtn(h('s', null, 'S'), 'Strikethrough', ex('strikeThrough')),
+      h('span', { class: 'fsep' }),
+      fmtBtn('• List', 'Bulleted list', ex('insertUnorderedList')),
+      fmtBtn('1. List', 'Numbered list', ex('insertOrderedList')),
+      fmtBtn('❝ Quote', 'Quote', ex('formatBlock', 'blockquote')),
+      fmtBtn('Big', 'Heading', ex('formatBlock', 'h3')),
+      fmtBtn('Text', 'Normal text', ex('formatBlock', 'div')),
+      h('span', { class: 'fsep' }),
+      fmtBtn('Link', 'Add link', () => { const sel = getSelection(); savedRange = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null; S.linkOpen = true; S.linkUrl = 'https://'; render(); setTimeout(() => { const t = document.getElementById('link-url'); if (t) { t.focus(); t.select(); } }, 30); }),
+      fmtBtn('Clear', 'Remove formatting', ex('removeFormat')),
+      S.linkOpen ? h('span', { style: 'display:inline-flex;gap:4px;align-items:center' },
+        h('input', { id: 'link-url', class: 'field', style: 'min-height:28px;width:220px', value: S.linkUrl, oninput: (e) => { S.linkUrl = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); applyLink(); } if (e.key === 'Escape') { S.linkOpen = false; render(); } } }),
+        h('button', { class: 'gbtn sm', type: 'button', onclick: applyLink }, 'Add')) : null);
+  }
+  function applyLink() {
+    const url = S.linkUrl.trim();
+    S.linkOpen = false;
+    if (!/^(https?:\/\/[^\s]+|mailto:[^\s]+)$/i.test(url)) { toast('Links must start with https://, http:// or mailto:', true); return; }
+    if (editorEl) {
+      editorEl.focus();
+      if (savedRange) { const sel = getSelection(); sel.removeAllRanges(); sel.addRange(savedRange); }
+      if (getSelection().isCollapsed) document.execCommand('insertHTML', false, `<a href="${escText(url).replace(/"/g, '&quot;')}">${escText(url)}</a>`);
+      else document.execCommand('createLink', false, url);
+      S.compose.html = editorEl.innerHTML;
+    }
+    render();
+  }
 
   function openThread(t) {
+    if (t.draft) { openDraft(t); return; }
     S.mail.sel = t.id; S.mailTab = 'read'; S.mail.thread = null; S.mail.open = null; S.mail.msgLoading = true; render();
     call('mail:thread', t.id).then((th) => {
       if (S.mail.sel !== t.id) return;
@@ -1114,42 +1234,64 @@
     }).catch((e) => { S.mail.msgLoading = false; toast(e.message, true); render(); });
   }
 
+  function openDraft(t) {
+    S.mail.sel = t.id;
+    busy('draftOpen', async () => {
+      const d = await call('mail:getDraft', t.draftId);
+      S.compose = {
+        ...blankCompose(), mode: 'draft', draftId: d.draftId, to: d.to, cc: d.cc, bcc: d.bcc, showCc: !!(d.cc || d.bcc), subject: d.subject,
+        html: d.html ? sanitizeHtml(d.html) : textToHtml(d.text), threadId: d.threadId, inReplyTo: d.inReplyTo, references: d.references,
+        attach: d.attachments.map((a) => ({ kind: 'gmail', msgId: d.id, attId: a.id, name: a.name, mimeType: a.mimeType, size: a.size })),
+      };
+      S.mailTab = 'write';
+    });
+  }
+
   function mailDoc(msg) {
     const head = '<!doctype html><meta charset="utf-8"><base target="_blank"><style>html{background:#fff}body{margin:14px;font:14px/1.5 "Segoe UI",system-ui,sans-serif;color:#222;overflow-wrap:anywhere}img{max-width:100%;height:auto}pre{white-space:pre-wrap;font:inherit}blockquote{margin:0 0 0 8px;padding-left:8px;border-left:2px solid #ccc;color:#555}</style>';
     if (msg.html) return head + msg.html.replace(/<script[\s\S]*?<\/script>/gi, '');
-    const esc = String(msg.text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    return head + '<pre>' + esc.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1">$1</a>') + '</pre>';
+    return head + '<pre>' + escText(msg.text).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1">$1</a>') + '</pre>';
   }
 
   const fmtSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
+  const fmtWhen = (ms) => { const d = new Date(ms); return fmtDay(d) + ' ' + fmtTime(d); };
 
   function MailScreen() {
     if (!S.google.connected) return [Sheet(h('div', { class: 'sh-head' }, h('h1', { class: 'hd' }, 'Mail')), NeedGoogle('mail')), Panel([{ id: 'x', label: 'Read' }], 'x', () => {}, null)];
     const items = S.mail.items || [];
-    const setLabel = (l) => { S.mail.label = l; S.mail.items = null; S.mail.next = null; S.mail.sel = null; S.mail.thread = null; S.mail.open = null; loadMail(true); render(); };
-    const main = [['INBOX', 'Inbox'], ['STARRED', 'Starred'], ['SENT', 'Sent']];
-    const others = (S.mail.labels || []).filter((l) => !main.some(([id]) => id === l.id));
+    const setLabel = (l) => { S.mail.label = l; S.mail.items = null; S.mail.next = null; S.mail.sel = null; S.mail.thread = null; S.mail.open = null; if (l !== '__queue') loadMail(true); render(); };
+    const main = [['INBOX', 'Inbox'], ['STARRED', 'Starred'], ['SENT', 'Sent'], ['DRAFT', 'Drafts']];
+    const others = [{ id: '__queue', name: `Scheduled & snoozed (${S.queue.length})` }, ...(S.mail.labels || []).filter((l) => !main.some(([id]) => id === l.id))];
+    const inQueue = S.mail.label === '__queue';
     const sheet = Sheet(
       h('div', { class: 'sh-head' }, h('h1', { class: 'hd' }, 'Mail'), h('span', { class: 'count', title: 'Unread in inbox' }, icon('mail', 15), S.mail.unread),
         h('span', { style: 'flex:1' }),
         main.map(([id, label]) => h('button', { class: 'mode', type: 'button', 'aria-pressed': String(S.mail.label === id), onclick: () => setLabel(id) }, label)),
-        h('select', { class: 'field', style: 'min-height:30px;max-width:110px;padding:0 4px;font-size:15px', 'aria-label': 'More folders and labels', onchange: (e) => { if (e.target.value) setLabel(e.target.value); } },
+        h('select', { class: 'field', style: 'min-height:30px;max-width:96px;padding:0 4px;font-size:15px', 'aria-label': 'More folders and labels', onchange: (e) => { if (e.target.value) setLabel(e.target.value); } },
           h('option', { value: '' }, main.some(([id]) => id === S.mail.label) ? 'More…' : ((others.find((l) => l.id === S.mail.label) || {}).name || 'More…')),
           others.map((l) => h('option', { value: l.id, selected: l.id === S.mail.label ? 'selected' : null }, l.name))),
         h('button', { class: 'arr', style: 'width:30px;height:30px', type: 'button', title: 'Refresh', 'aria-label': 'Refresh', onclick: () => { loadMail(true); pollUnread(); } }, S.mail.loading ? h('span', { class: 'spin', style: 'width:12px;height:12px' }) : icon('refresh', 14))),
+      S.google.needsReauth ? h('div', { class: 'banner' }, 'Sign in again for signatures, filters and all calendars: ', h('button', { class: 'gbtn sm', type: 'button', onclick: () => { S.setSec = 'google'; go('settings'); } }, 'Open Google settings')) : null,
       h('div', { style: 'display:flex;gap:8px;margin-top:4px' },
-        h('input', { id: 'mail-q', class: 'field', style: 'flex:1;min-width:0', placeholder: 'Search all mail, e.g. from:sam has:attachment (Enter)', value: S.mail.q, oninput: (e) => { S.mail.q = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') { S.mail.items = null; loadMail(true); } } }),
-        h('button', { class: 'arr', style: 'width:34px;height:34px', type: 'button', title: 'Write', 'aria-label': 'Write an email', onclick: () => { S.compose = blankCompose(); S.mailTab = 'write'; render(); } }, icon('plus', 16))),
+        h('input', { id: 'mail-q', class: 'field', style: 'flex:1;min-width:0', placeholder: 'Search all mail, e.g. from:sam has:attachment (Enter)', value: S.mail.q, oninput: (e) => { S.mail.q = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') { if (inQueue) S.mail.label = 'INBOX'; S.mail.items = null; loadMail(true); } } }),
+        h('button', { class: 'arr', style: 'width:34px;height:34px', type: 'button', title: 'Write (C)', 'aria-label': 'Write an email', onclick: () => compose() }, icon('plus', 16))),
+      inQueue ? h('div', { class: 'list', 'data-scroll': 'mail-queue' },
+        S.queue.length ? S.queue.slice().sort((a, b) => a.at - b.at).map((q) => h('div', { class: 'row tall' },
+          h('span'), icon(q.kind === 'snooze' ? 'cal' : 'mail', 16),
+          h('span', { class: 'nm' }, (q.kind === 'snooze' ? 'Snoozed: ' : 'Send: ') + (q.subject || '(no subject)'), h('span', { class: 'sub' }, (q.kind === 'snooze' ? 'Back in inbox ' : 'Goes ') + fmtWhen(q.at) + (q.to ? ' · to ' + q.to : '') + (S.google.accounts.length > 1 ? ' · ' + q.account : '') + (q.error ? ' · failed: ' + q.error : ''))),
+          h('button', { class: 'gbtn sm', type: 'button', onclick: () => cancelQueued(q) }, q.kind === 'snooze' ? 'Unsnooze' : 'Cancel'), h('span'))) :
+          h('div', { class: 'empty' }, 'Nothing scheduled or snoozed.')) :
       h('div', { class: 'list', 'data-scroll': 'mail-list-' + S.mail.label },
         S.mail.err ? Err(S.mail.err, () => loadMail(true)) : S.mail.items === null ? Loading() : [
           items.length ? items.map((m) => h('div', { class: 'row tall' + (m.unread ? ' unread' : '') + (S.mail.sel === m.id ? ' sel' : ''), onclick: () => openThread(m) },
             m.unread ? h('span', { class: 'reddot' }) : h('span'),
-            icon(m.starred ? 'star' : 'mail', 16),
-            h('span', { class: 'nm' }, (S.mail.label === 'SENT' ? 'To: ' + nameOf(m.to) : nameOf(m.from)) + (m.count > 1 ? `  (${m.count})` : ''), h('span', { class: 'sub' }, decodeEntities(m.subject) + ' — ' + decodeEntities(m.snippet))),
+            icon(m.draft ? 'save' : m.starred ? 'star' : 'mail', 16),
+            h('span', { class: 'nm' }, (m.draft ? 'Draft to: ' + (nameOf(m.to) || '(nobody yet)') : S.mail.label === 'SENT' ? 'To: ' + nameOf(m.to) : nameOf(m.from)) + (m.count > 1 ? `  (${m.count})` : ''), h('span', { class: 'sub' }, decodeEntities(m.subject) + ' — ' + decodeEntities(m.snippet))),
             h('span', { class: 'meta' }, fmtShort(new Date(m.date))), h('span'))) :
             h('div', { class: 'empty' }, S.mail.q ? 'No mail matches.' : 'Nothing here.'),
           S.mail.next ? h('div', { style: 'padding:8px 0' }, h('button', { class: 'gbtn sm', type: 'button', disabled: S.mail.loading, onclick: () => loadMail(false, true) }, S.mail.loading ? h('span', { class: 'spin' }) : 'Load more')) : null,
         ]),
+      h('div', { class: 'kbhint' }, 'Keys: C write · R reply · A reply all · F forward · E archive · # trash · S star · U unread · J/K next/previous · / search'),
     );
 
     let body;
@@ -1157,33 +1299,53 @@
     else if (S.mail.msgLoading) body = Loading('Opening…');
     else if (!S.mail.thread) body = h('div', { class: 'empty light' }, 'Pick a conversation on the left.');
     else body = ThreadView();
-    const panel = Panel([{ id: 'read', label: 'Read' }, { id: 'write', label: S.compose && S.compose.mode === 'reply' ? 'Reply' : S.compose && S.compose.mode === 'forward' ? 'Forward' : 'Write' }], S.mailTab,
+    const writeLabel = !S.compose ? 'Write' : ({ reply: 'Reply', forward: 'Forward', draft: 'Draft' })[S.compose.mode] || 'Write';
+    const panel = Panel([{ id: 'read', label: 'Read' }, { id: 'write', label: writeLabel }], S.mailTab,
       (t) => { if (t === 'write' && !S.compose) S.compose = blankCompose(); S.mailTab = t; render(); }, null, body);
     return [sheet, panel];
+  }
+
+  function compose() { S.compose = blankCompose(); S.mailTab = 'write'; if (S.screen !== 'mail') go('mail'); else render(); setTimeout(() => { const t = document.getElementById('c-to'); if (t) t.focus(); }, 60); }
+
+  function snoozeTimes() {
+    const now = new Date();
+    const at = (d, hh) => { const x = new Date(now); x.setDate(x.getDate() + d); x.setHours(hh, 0, 0, 0); return x.getTime(); };
+    const sat = (6 - now.getDay() + 7) % 7 || 7;
+    const mon = (8 - now.getDay()) % 7 || 7;
+    const list = [];
+    if (now.getHours() < 17) list.push(['Later today (6 PM)', at(0, 18)]);
+    list.push(['Tomorrow 8 AM', at(1, 8)], ['This weekend (Sat 9 AM)', at(sat, 9)], ['Next week (Mon 8 AM)', at(mon, 8)]);
+    return list;
   }
 
   function ThreadView() {
     const th = S.mail.thread;
     const m = S.mail.open || th.messages[th.messages.length - 1];
-    const li = (S.mail.items || []).find((x) => x.id === th.id);
     const inInbox = th.labels.includes('INBOX');
     const userLabels = (S.mail.labels || []).filter((l) => !l.system);
     const subject = (th.messages[0] && th.messages[0].subject) || '(no subject)';
-    const act = (label, ic, fn, cls) => h('button', { class: 'gbtn sm' + (cls ? ' ' + cls : ''), type: 'button', onclick: fn }, ic ? icon(ic, 13) : null, label);
+    const act = (label, ic, fn, cls, title) => h('button', { class: 'gbtn sm' + (cls ? ' ' + cls : ''), type: 'button', title: title || label, onclick: fn }, ic ? icon(ic, 13) : null, label);
     return h('div', { class: 'wcard card mailcard' },
       h('div', { style: 'display:flex;align-items:flex-start;gap:10px' }, h('h3', { class: 'hd selectable', style: 'flex:1' }, decodeEntities(subject)), th.messages.length > 1 ? h('span', { class: 'stamp', style: 'color:#5d5848' }, th.messages.length + ' messages') : null),
       h('div', { class: 'btnrow', style: 'margin-top:4px' },
-        act('Reply', 'reply', () => reply(m, false)),
-        act('Reply all', 'reply', () => reply(m, true)),
-        act('Forward', 'fwd', () => forward(m)),
-        inInbox ? act('Archive', 'archive', () => threadAction('archive')) : act('Move to inbox', 'archive', () => threadAction('inbox')),
-        act(th.starred ? 'Unstar' : 'Star', 'star', () => threadAction(th.starred ? 'unstar' : 'star')),
-        act('Unread', null, () => threadAction('unread')),
+        act('Reply', 'reply', () => reply(m, false), null, 'Reply (R)'),
+        act('Reply all', 'reply', () => reply(m, true), null, 'Reply all (A)'),
+        act('Forward', 'fwd', () => forward(m), null, 'Forward (F)'),
+        inInbox ? act('Archive', 'archive', () => threadAction('archive'), null, 'Archive (E)') : act('Move to inbox', 'archive', () => threadAction('inbox')),
+        h('select', { class: 'field', style: 'min-height:28px;padding:0 4px;font-size:15px', 'aria-label': 'Snooze', onchange: (e) => { const v = Number(e.target.value); e.target.value = ''; if (v) snooze(v); } },
+          h('option', { value: '' }, 'Snooze…'), snoozeTimes().map(([l, t]) => h('option', { value: String(t) }, l))),
+        act(th.starred ? 'Unstar' : 'Star', 'star', () => threadAction(th.starred ? 'unstar' : 'star'), null, 'Star (S)'),
+        act('Unread', null, () => threadAction('unread'), null, 'Mark unread (U)'),
         th.labels.includes('SPAM') ? act('Not spam', null, () => threadAction('notspam')) : act('Spam', null, () => threadAction('spam')),
-        act('Trash', 'trash', () => threadAction('trash'), 'warn'),
-        userLabels.length ? h('select', { class: 'field', style: 'min-height:28px;padding:0 4px;font-size:15px', 'aria-label': 'Add label', onchange: (e) => { if (e.target.value) threadAction('label', e.target.value); e.target.value = ''; } },
-          h('option', { value: '' }, 'Label…'), userLabels.map((l) => h('option', { value: l.id }, (th.labels.includes(l.id) ? '✓ ' : '') + l.name))) : null,
+        act('Trash', 'trash', () => threadAction('trash'), 'warn', 'Trash (#)'),
+        h('select', { class: 'field', style: 'min-height:28px;padding:0 4px;font-size:15px', 'aria-label': 'Labels', onchange: (e) => { const v = e.target.value; e.target.value = ''; if (v === '__new') newLabel(); else if (v) threadAction('label', v); } },
+          h('option', { value: '' }, 'Label…'), userLabels.map((l) => h('option', { value: l.id }, (th.labels.includes(l.id) ? '✓ ' : '') + l.name)), h('option', { value: '__new' }, '+ New label…')),
+        act('Filter like this', null, () => { S.filterDraft = { ...blankFilter(), from: addrOf(m.from) }; S.setSec = 'filters'; go('settings'); }),
         act('Gmail', 'ext', () => desk['open:url']('https://mail.google.com/mail/u/0/#all/' + encodeURIComponent(th.id)))),
+      S.labelOpen ? h('div', { style: 'display:flex;gap:6px;margin-top:6px' },
+        h('input', { id: 'new-label', class: 'field', style: 'flex:1', placeholder: 'New label name', value: S.labelName || '', oninput: (e) => { S.labelName = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter') createLabelAndApply(); } }),
+        h('button', { class: 'gbtn sm', type: 'button', onclick: createLabelAndApply }, 'Create and add'),
+        h('button', { class: 'gbtn sm', type: 'button', onclick: () => { S.labelOpen = false; render(); } }, 'Cancel')) : null,
       th.messages.length > 1 ? h('div', { class: 'msglist scroll' }, th.messages.map((x) => h('button', { type: 'button', class: 'msgrow' + (x.id === m.id ? ' on' : ''), onclick: () => { S.mail.open = x; render(); } },
         h('b', null, nameOf(x.from)), h('span', null, (x.text || htmlToText(x.html)).replace(/\s+/g, ' ').slice(0, 120)), h('em', null, fmtShort(new Date(x.date)))))) : null,
       h('div', { style: 'display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-top:8px' },
@@ -1196,11 +1358,58 @@
       h('div', { id: 'mail-slot', class: 'mailframe' }));
   }
 
+  function newLabel() { S.labelOpen = true; S.labelName = ''; render(); setTimeout(() => { const t = document.getElementById('new-label'); if (t) t.focus(); }, 30); }
+  function createLabelAndApply() {
+    busy('label', async () => {
+      const l = await call('mail:createLabel', S.labelName);
+      S.labelOpen = false;
+      S.mail.labels = await call('mail:labels');
+      threadAction('label', l.id);
+    });
+  }
+
+  function snooze(at) {
+    const th = S.mail.thread;
+    if (!th) return;
+    busy('snooze', async () => {
+      await call('mail:snooze', { threadId: th.id, at, subject: (th.messages[0] && th.messages[0].subject) || '' });
+      if (S.mail.label === 'INBOX') { S.mail.items = (S.mail.items || []).filter((x) => x.id !== th.id); S.mail.thread = null; S.mail.open = null; S.mail.sel = null; }
+      toast('Snoozed until ' + fmtWhen(at) + '. It comes back to your inbox then (Gear Desk needs to be running, in the tray is fine).');
+      pollUnread();
+    });
+  }
+
+  function cancelQueued(q) {
+    busy('qcancel', async () => {
+      const it = await call('queue:cancel', q.id);
+      if (it.kind === 'snooze') {
+        toast('Back in your inbox.');
+        if (S.mail.label === 'INBOX') loadMail(true);
+      } else {
+        restoreCompose(it.mail);
+        toast('Cancelled. The email is back in the Write tab.');
+      }
+    });
+  }
+
+  function restoreCompose(mail) {
+    S.compose = { ...blankCompose(), ...mail, html: mail.html, showCc: !!(mail.cc || mail.bcc) };
+    S.mailTab = 'write';
+    if (S.screen !== 'mail') go('mail'); else render();
+  }
+
   function threadAction(kind, labelId) {
     const th = S.mail.thread;
     if (!th) return;
     const li = (S.mail.items || []).find((x) => x.id === th.id);
-    const drop = () => { S.mail.items = (S.mail.items || []).filter((x) => x.id !== th.id); S.mail.thread = null; S.mail.open = null; S.mail.sel = null; };
+    const drop = () => {
+      const list = S.mail.items || [];
+      const i = list.findIndex((x) => x.id === th.id);
+      S.mail.items = list.filter((x) => x.id !== th.id);
+      S.mail.thread = null; S.mail.open = null; S.mail.sel = null;
+      const nx = S.mail.items[i] || S.mail.items[i - 1];
+      if (nx) openThread(nx);
+    };
     const map = {
       archive: [[], ['INBOX'], 'Archived.', true], inbox: [['INBOX'], [], 'Moved to inbox.', false],
       star: [['STARRED'], [], null, false], unstar: [[], ['STARRED'], null, false],
@@ -1234,26 +1443,42 @@
     });
   }
 
+  function laterTimes() {
+    const now = new Date();
+    const at = (d, hh) => { const x = new Date(now); x.setDate(x.getDate() + d); x.setHours(hh, 0, 0, 0); return x.getTime(); };
+    const mon = (8 - now.getDay()) % 7 || 7;
+    return [['Tomorrow morning (8 AM)', at(1, 8)], ['Tomorrow afternoon (1 PM)', at(1, 13)], ['Monday morning (8 AM)', at(mon, 8)]];
+  }
+
   function Compose() {
     const c = S.compose || (S.compose = blankCompose());
     const total = c.attach.reduce((n, a) => n + (a.size || 0), 0);
-    return h('div', { class: 'wcard card', style: 'display:flex;flex-direction:column;gap:8px;flex:1;min-height:0;max-width:960px' },
-      h('div', { style: 'display:flex;align-items:center;gap:10px' }, h('h3', { class: 'hd', style: 'flex:1' }, c.mode === 'reply' ? 'Reply' : c.mode === 'forward' ? 'Forward' : 'New email'),
+    return h('div', { class: 'wcard card', style: 'display:flex;flex-direction:column;gap:8px;flex:1;min-height:0;max-width:980px' },
+      h('div', { style: 'display:flex;align-items:center;gap:10px' }, h('h3', { class: 'hd', style: 'flex:1' }, ({ reply: 'Reply', forward: 'Forward', draft: 'Draft' })[c.mode] || 'New email'),
+        S.google.accounts.length > 1 ? h('span', { style: 'font-weight:500;font-size:14px;color:#6b6655' }, 'From ' + S.google.email) : null,
         c.showCc ? null : h('button', { class: 'mode', type: 'button', onclick: () => { c.showCc = true; render(); } }, 'Cc / Bcc')),
       h('input', { id: 'c-to', class: 'field', placeholder: 'To (separate several with commas)', value: c.to, oninput: (e) => { c.to = e.target.value; } }),
       c.showCc ? h('div', { style: 'display:flex;gap:8px' },
         h('input', { id: 'c-cc', class: 'field', style: 'flex:1', placeholder: 'Cc', value: c.cc, oninput: (e) => { c.cc = e.target.value; } }),
         h('input', { id: 'c-bcc', class: 'field', style: 'flex:1', placeholder: 'Bcc', value: c.bcc, oninput: (e) => { c.bcc = e.target.value; } })) : null,
       h('input', { id: 'c-subj', class: 'field', placeholder: 'Subject', value: c.subject, oninput: (e) => { c.subject = e.target.value; } }),
-      h('textarea', { id: 'c-body', class: 'field prose', style: 'flex:1;min-height:160px;resize:none', placeholder: 'Write your message…', value: c.body, oninput: (e) => { c.body = e.target.value; } }),
+      Toolbar(),
+      Editor(c),
       c.attach.length ? h('div', { class: 'atts' }, c.attach.map((a, i) => h('div', { class: 'att' }, icon('clip', 14), h('span', { class: 'an', title: a.name }, a.name), h('span', { class: 'as' }, a.size ? fmtSize(a.size) : ''),
         h('button', { class: 'x', style: 'width:26px;height:26px', type: 'button', 'aria-label': 'Remove ' + a.name, onclick: () => { c.attach.splice(i, 1); render(); } }, icon('x', 12))))) : null,
+      S.laterOpen ? h('div', { class: 'later' },
+        h('span', { style: 'font-weight:600' }, 'Send later:'),
+        laterTimes().map(([l, t]) => h('button', { class: 'gbtn sm', type: 'button', onclick: () => sendLater(t) }, l)),
+        h('input', { id: 'later-at', class: 'field', type: 'datetime-local', style: 'min-height:28px', value: S.laterAt || '', oninput: (e) => { S.laterAt = e.target.value; } }),
+        h('button', { class: 'gbtn sm', type: 'button', onclick: () => { const t = new Date(S.laterAt).getTime(); if (!(t > Date.now())) { toast('Pick a time in the future.', true); return; } sendLater(t); } }, 'Schedule'),
+        h('button', { class: 'gbtn sm', type: 'button', onclick: () => { S.laterOpen = false; render(); } }, 'Close')) : null,
       h('div', { class: 'btnrow', style: 'margin-top:0' },
-        h('button', { class: 'gbtn round', type: 'button', disabled: S.busy.send, onclick: sendMail }, S.busy.send ? h('span', { class: 'spin' }) : 'Send'),
+        h('button', { class: 'gbtn round', type: 'button', title: 'Send (Ctrl+Enter)', disabled: S.busy.send, onclick: sendMail }, S.busy.send ? h('span', { class: 'spin' }) : 'Send'),
+        h('button', { class: 'gbtn', type: 'button', onclick: () => { S.laterOpen = !S.laterOpen; render(); } }, icon('cal', 14), 'Send later'),
         h('button', { class: 'gbtn', type: 'button', onclick: attachFiles }, icon('clip', 14), 'Attach'),
-        h('button', { class: 'gbtn', type: 'button', disabled: S.busy.draft, onclick: saveDraft }, icon('save', 14), 'Save draft'),
-        h('button', { class: 'gbtn', type: 'button', onclick: () => { if (!confirmInline('discard')) return; S.compose = null; S.mailTab = 'read'; render(); } }, 'Discard'),
-        h('span', { style: 'align-self:center;font-weight:500;font-size:14px;color:' + (total > 24e6 ? '#b3261e' : '#6b6655') }, total ? `Attachments ${fmtSize(total)} of 25 MB · ` : '', 'From ' + (S.google.email || 'your Gmail'))));
+        h('button', { class: 'gbtn', type: 'button', disabled: S.busy.draft, onclick: saveDraft }, icon('save', 14), c.draftId ? 'Save draft' : 'Save as draft'),
+        h('button', { class: 'gbtn', type: 'button', onclick: discardCompose }, c.draftId ? 'Delete draft' : 'Discard'),
+        h('span', { style: 'align-self:center;font-weight:500;font-size:14px;color:' + (total > 24e6 ? '#b3261e' : '#6b6655') }, total ? `Attachments ${fmtSize(total)} of 25 MB` : '')));
   }
 
   function attachFiles() {
@@ -1265,48 +1490,131 @@
 
   function myAddr() { return (S.google.email || '').toLowerCase(); }
   function splitAddrs(s) { return String(s || '').split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map((x) => x.trim()).filter(Boolean); }
+  function quoteHtml(m) {
+    const inner = m.html ? sanitizeHtml(m.html) : textToHtml(m.text);
+    return `<br><div>On ${escText(m.date)}, ${escText(m.from)} wrote:</div><blockquote>${inner}</blockquote>`;
+  }
 
   function reply(m, all) {
-    const quoted = (m.text || htmlToText(m.html)).split('\n').slice(0, 80).map((l) => '> ' + l).join('\n');
     const me = myAddr();
     const fromMe = addrOf(m.from).toLowerCase() === me;
-    let to = fromMe ? m.to : (m.replyTo || m.from);
+    const to = fromMe ? m.to : (m.replyTo || m.from);
     let cc = '';
     if (all) {
       const seen = new Set([me, ...splitAddrs(to).map((a) => addrOf(a).toLowerCase())]);
       const rest = [...splitAddrs(m.to), ...splitAddrs(m.cc)].filter((a) => { const k = addrOf(a).toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
       cc = rest.join(', ');
     }
-    S.compose = { ...blankCompose(), mode: 'reply', to, cc, showCc: !!cc, subject: /^re:/i.test(m.subject) ? m.subject : 'Re: ' + m.subject, body: `\n\nOn ${m.date}, ${m.from} wrote:\n${quoted}`, threadId: m.threadId, inReplyTo: m.messageId, references: m.references };
+    S.compose = { ...blankCompose(), mode: 'reply', to, cc, showCc: !!cc, subject: /^re:/i.test(m.subject) ? m.subject : 'Re: ' + m.subject, html: '<div><br></div>' + sigBlock() + quoteHtml(m), threadId: m.threadId, inReplyTo: m.messageId, references: m.references };
     S.mailTab = 'write'; render();
-    setTimeout(() => { const t = document.getElementById('c-body'); if (t) { t.focus(); t.setSelectionRange(0, 0); t.scrollTop = 0; } }, 60);
+    setTimeout(() => { if (editorEl) { editorEl.focus(); const r = document.createRange(); r.setStart(editorEl, 0); r.collapse(true); const s = getSelection(); s.removeAllRanges(); s.addRange(r); } }, 60);
   }
 
   function forward(m) {
-    const text = m.text || htmlToText(m.html);
+    const head = `<br><div>---------- Forwarded message ---------<br>From: ${escText(m.from)}<br>Date: ${escText(m.date)}<br>Subject: ${escText(m.subject)}<br>To: ${escText(m.to)}</div><br>`;
     S.compose = {
       ...blankCompose(), mode: 'forward', subject: /^fwd?:/i.test(m.subject) ? m.subject : 'Fwd: ' + m.subject,
-      body: `\n\n---------- Forwarded message ---------\nFrom: ${m.from}\nDate: ${m.date}\nSubject: ${m.subject}\nTo: ${m.to}\n\n${text}`,
+      html: '<div><br></div>' + sigBlock() + head + (m.html ? sanitizeHtml(m.html) : textToHtml(m.text)),
       attach: m.attachments.map((a) => ({ kind: 'gmail', msgId: m.id, attId: a.id, name: a.name, mimeType: a.mimeType, size: a.size })),
     };
     S.mailTab = 'write'; render();
     setTimeout(() => { const t = document.getElementById('c-to'); if (t) t.focus(); }, 60);
   }
 
+  function outgoing() {
+    const c = S.compose;
+    if (editorEl && editorFor === c) c.html = editorEl.innerHTML;
+    const tmp = document.createElement('div');
+    tmp.innerHTML = sanitizeHtml(c.html);
+    tmp.querySelectorAll('br').forEach((b) => b.replaceWith('\n'));
+    tmp.querySelectorAll('div,p,li,blockquote,h1,h2,h3,h4').forEach((b) => b.append('\n'));
+    const body = tmp.textContent.replace(/\n{3,}/g, '\n\n').trim();
+    return { ...c, body, html: '<div style="font-family:Arial,sans-serif;font-size:14px">' + sanitizeHtml(c.html) + '</div>' };
+  }
+
   function sendMail() {
+    const mail = outgoing();
+    if (!String(mail.to + mail.cc + mail.bcc).includes('@')) { toast('Add who it goes to.', true); return; }
+    const undo = Number(S.settings.undoSeconds) || 0;
     busy('send', async () => {
-      await call('mail:send', S.compose);
-      S.compose = null;
-      S.mailTab = 'read';
-      toast('Sent.');
-      if (S.mail.label === 'SENT' || S.mail.thread) loadMail(true);
+      if (undo > 0) {
+        const q = await call('queue:send', { mail, at: Date.now() + undo * 1000 });
+        S.compose = null; S.mailTab = 'read';
+        toast(`Sending in ${undo} s…`, false, { label: 'Undo', run: () => cancelQueued(q) }, undo * 1000);
+      } else {
+        await call('mail:send', mail);
+        S.compose = null; S.mailTab = 'read';
+        toast('Sent.');
+      }
+      if (S.mail.label === 'DRAFT' || S.mail.label === 'SENT') setTimeout(() => loadMail(true), (undo + 2) * 1000);
+    });
+  }
+  function sendLater(at) {
+    const mail = outgoing();
+    if (!String(mail.to + mail.cc + mail.bcc).includes('@')) { toast('Add who it goes to.', true); return; }
+    busy('send', async () => {
+      await call('queue:send', { mail, at, scheduled: true });
+      S.compose = null; S.mailTab = 'read'; S.laterOpen = false;
+      toast('Scheduled for ' + fmtWhen(at) + '. Gear Desk sends it then (it must be running, in the tray is fine).');
     });
   }
   function saveDraft() {
+    const mail = outgoing();
     busy('draft', async () => {
-      await call('mail:draft', S.compose);
-      toast('Saved to Drafts in Gmail.');
+      const r = await call('mail:draft', mail);
+      if (r && r.id) S.compose.draftId = r.id;
+      if (S.compose.mode === 'new') S.compose.mode = 'draft';
+      toast('Draft saved in Gmail.');
     });
+  }
+  function discardCompose() {
+    const c = S.compose;
+    if (!confirmInline('discard')) return;
+    busy('discard', async () => {
+      if (c && c.draftId) { await call('mail:deleteDraft', c.draftId); if (S.mail.label === 'DRAFT') loadMail(true); }
+      S.compose = null; S.mailTab = 'read';
+    });
+  }
+
+  // Mail keyboard shortcuts (only when not typing).
+  function mailKey(e) {
+    if (S.screen !== 'mail' || e.ctrlKey || e.metaKey || e.altKey) return false;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return false;
+    const th = S.mail.thread;
+    const m = th && (S.mail.open || th.messages[th.messages.length - 1]);
+    const list = S.mail.items || [];
+    const i = list.findIndex((x) => x.id === S.mail.sel);
+    const k = e.key;
+    if (k === 'c') compose();
+    else if (k === '/') { const q = document.getElementById('mail-q'); if (q) q.focus(); }
+    else if (k === 'j' && list.length) openThread(list[Math.min(list.length - 1, i + 1)]);
+    else if (k === 'k' && list.length) openThread(list[Math.max(0, i - 1)]);
+    else if (!th) return false;
+    else if (k === 'r') reply(m, false);
+    else if (k === 'a') reply(m, true);
+    else if (k === 'f') forward(m);
+    else if (k === 'e') threadAction(th.labels.includes('INBOX') ? 'archive' : 'inbox');
+    else if (k === '#') threadAction('trash');
+    else if (k === 's') threadAction(th.starred ? 'unstar' : 'star');
+    else if (k === 'u') threadAction('unread');
+    else return false;
+    e.preventDefault();
+    return true;
+  }
+
+  // ---------- filters (Settings) ----------
+  const blankFilter = () => ({ from: '', to: '', subject: '', query: '', hasAttachment: false, archive: false, markRead: false, star: false, important: false, trash: false, neverSpam: false, labelId: '' });
+  function describeFilter(f) {
+    const c = f.criteria; const a = f.action;
+    const crit = [c.from && 'from ' + c.from, c.to && 'to ' + c.to, c.subject && 'subject "' + c.subject + '"', c.query && 'has "' + c.query + '"', c.hasAttachment && 'with attachments'].filter(Boolean).join(', ') || 'all mail';
+    const lbl = (id) => ((S.mail.labels || []).find((l) => l.id === id) || {}).name || id;
+    const acts = [
+      ...(a.addLabelIds || []).map((id) => ({ STARRED: 'star it', IMPORTANT: 'mark important', TRASH: 'delete it' })[id] || 'label "' + lbl(id) + '"'),
+      ...(a.removeLabelIds || []).map((id) => ({ INBOX: 'skip the inbox', UNREAD: 'mark read', SPAM: 'never spam' })[id] || 'remove ' + lbl(id)),
+      a.forward && 'forward to ' + a.forward,
+    ].filter(Boolean).join(', ');
+    return { crit, acts: acts || '(no action)' };
   }
 
   // =====================================================================
@@ -1415,7 +1723,9 @@
     { id: 'claude', label: 'Claude Code' },
     { id: 'google', label: 'Google account' },
     { id: 'maps', label: 'Maps' },
+    { id: 'mail', label: 'Mail' },
     { id: 'notify', label: 'Notifications' },
+    { id: 'app', label: 'Tray and startup' },
     { id: 'sounds', label: 'Sounds' },
     { id: 'look', label: 'Appearance' },
     { id: 'about', label: 'About and limits' },
@@ -1425,8 +1735,8 @@
     const sheet = Sheet(
       h('div', { class: 'sh-head' }, h('h1', { class: 'hd' }, 'Settings')),
       h('div', { class: 'list' }, SECTIONS.map((s) => h('div', { class: 'row' + (S.setSec === s.id ? ' sel' : ''), onclick: () => { S.setSec = s.id; render(); } },
-        S.setSec === s.id ? h('span', { class: 'arr' }, icon('right', 14)) : h('span'), icon({ google: 'mail', claude: 'claude', sounds: 'speaker', maps: 'pin', notify: 'chat' }[s.id] || 'settings', 16), h('span', { class: 'nm' }, s.label),
-        h('span', { class: 'meta' }, s.id === 'google' ? (S.google.connected ? 'connected' : 'not set up') : s.id === 'claude' ? (S.claude.ok ? 'ready' : '') : s.id === 'maps' ? (S.maps.key ? 'key saved' : 'no key') : ''), h('span')))),
+        S.setSec === s.id ? h('span', { class: 'arr' }, icon('right', 14)) : h('span'), icon({ google: 'key', claude: 'claude', sounds: 'speaker', maps: 'pin', notify: 'chat', mail: 'mail', app: 'max' }[s.id] || 'settings', 16), h('span', { class: 'nm' }, s.label),
+        h('span', { class: 'meta' }, s.id === 'google' ? (S.google.needsReauth ? 'sign in again' : S.google.connected ? 'connected' : 'not set up') : s.id === 'claude' ? (S.claude.ok ? 'ready' : '') : s.id === 'maps' ? (S.maps.key ? 'key saved' : 'no key') : ''), h('span')))),
     );
     const sec = SECTIONS.find((s) => s.id === S.setSec) || SECTIONS[0];
     let content;
@@ -1447,17 +1757,23 @@
     } else if (sec.id === 'google') {
       content = [
         set('Status', S.google.connected ? h('span', { class: 'ok' }, 'Connected as ' + (S.google.email || 'your account')) : S.google.hasClient ? h('span', null, 'Client saved, not signed in') : h('span', { class: 'bad' }, 'Not set up')),
+        S.google.needsReauth ? set('', h('span', { class: 'bad' }, 'Gear Desk now needs two more Google permissions (your calendar list and Gmail settings for signatures and filters). Press "Sign in again" below and tick every box.')) : null,
+        (S.google.accounts || []).length ? set('Accounts', h('div', { style: 'display:flex;flex-direction:column;gap:6px' },
+          S.google.accounts.map((a) => h('div', { style: 'display:flex;gap:6px;align-items:center' },
+            h('span', { style: 'flex:1' + (a === S.google.email ? ';color:#e6d27a' : '') }, a + (a === S.google.email ? '  (in use)' : '')),
+            a === S.google.email ? null : h('button', { class: 'gbtn sm', type: 'button', onclick: () => switchAccount(a) }, 'Use'),
+            h('button', { class: 'gbtn sm warn', type: 'button', onclick: () => signOut(a) }, 'Sign out'))))) : null,
         set('OAuth client ID', h('input', { id: 'g-id', class: 'dfield', style: 'width:100%', placeholder: S.google.hasClient ? 'Saved (paste a new one to replace)' : '1234…apps.googleusercontent.com', value: S.gClient.id, oninput: (e) => { S.gClient.id = e.target.value; } })),
         set('Client secret', h('input', { id: 'g-secret', class: 'dfield', style: 'width:100%', type: 'password', placeholder: S.google.hasClient ? 'Saved' : 'GOCSPX-…', value: S.gClient.secret, oninput: (e) => { S.gClient.secret = e.target.value; } })),
         set('', h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
           h('button', { class: 'gbtn', type: 'button', disabled: S.busy.gsave, onclick: saveClient }, 'Save client'),
-          S.google.connected ? h('button', { class: 'gbtn warn', type: 'button', onclick: signOut }, 'Sign out') :
-            h('button', { class: 'gbtn', type: 'button', disabled: !S.google.hasClient || S.busy.gsign, onclick: signIn }, S.busy.gsign ? [h('span', { class: 'spin' }), ' Waiting for browser…'] : 'Sign in with Google'))),
+          h('button', { class: 'gbtn', type: 'button', disabled: !S.google.hasClient || S.busy.gsign, onclick: signIn }, S.busy.gsign ? [h('span', { class: 'spin' }), ' Waiting for browser…'] : S.google.connected ? 'Sign in again / add another account' : 'Sign in with Google'))),
         h('div', { class: 'help', style: 'margin-top:14px' },
           h('div', { class: 'hd', style: 'font-size:18px;color:#ecebe4' }, 'One-time setup (about 5 minutes)'),
           h('ol', null,
             h('li', null, 'Open ', h('button', { class: 'slink', style: 'color:#e6d27a;font-size:15px', type: 'button', onclick: () => desk['open:url']('https://console.cloud.google.com/projectcreate') }, 'console.cloud.google.com'), ' and create a project (any name).'),
             h('li', null, 'In APIs & Services > Library, enable: Gmail API, Google Calendar API, Google Tasks API.'),
+            h('li', null, 'Under Data Access, you can leave scopes empty: the app asks for them when you sign in.'),
             h('li', null, 'Open Google Auth Platform. Under Branding, give it a name and your email. Under Audience, pick External and add your own Gmail address as a test user.'),
             h('li', null, 'Under Clients, create a client with Application type ', h('b', null, 'Desktop app'), '. Copy the Client ID and Client secret into the boxes above and press Save client.'),
             h('li', null, 'Press Sign in with Google. Your browser opens; you\'ll see a "Google hasn\'t verified this app" warning because the app is yours and unpublished. Press Continue.')),
@@ -1488,7 +1804,15 @@
         h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'Event reminders'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.notifyEvents, onchange: (e) => saveSetting({ notifyEvents: e.target.checked }) })),
         set('Remind me', segs([[5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min']], Number(S.settings.remindMinutes), (v) => saveSetting({ remindMinutes: v })), h('span', { class: 'help', style: 'margin-left:8px' }, 'before an event starts')),
         set('Test', h('button', { class: 'gbtn sm', type: 'button', onclick: () => desk.notify({ title: 'Gear Desk', body: 'Notifications work.' }) }, 'Send a test notification')),
-        h('div', { class: 'help', style: 'margin-top:10px' }, 'Notifications show while Gear Desk is open (it can be minimized). Mail is checked every 90 seconds.'),
+        h('div', { class: 'help', style: 'margin-top:10px' }, 'Notifications keep coming while Gear Desk sits in the tray (closing the window only hides it). Click one to open that email or event. Mail is checked every 90 seconds for every signed-in account.'),
+      ];
+    } else if (sec.id === 'mail') {
+      content = MailSettings(set, segs);
+    } else if (sec.id === 'app') {
+      content = [
+        h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'Keep running in the tray when I close the window'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.trayOnClose, onchange: (e) => saveSetting({ trayOnClose: e.target.checked }) })),
+        h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'Start Gear Desk when Windows starts (in the tray)'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.startWithWindows, onchange: (e) => saveSetting({ startWithWindows: e.target.checked }) })),
+        h('div', { class: 'help', style: 'margin-top:10px' }, 'In the tray, Gear Desk keeps checking mail, shows notifications, sends scheduled emails and brings snoozed ones back. Right-click the tray icon to write an email, check mail or quit. If you move the Gear Desk folder, untick and tick "Start" again.'),
       ];
     } else if (sec.id === 'sounds') {
       content = [
@@ -1503,7 +1827,7 @@
       ];
     } else {
       content = [
-        set('Version', 'Gear Desk 0.2.0'),
+        set('Version', 'Gear Desk 0.3.0'),
         h('div', { class: 'help', style: 'margin-top:10px' },
           h('div', { class: 'hd', style: 'font-size:18px;color:#ecebe4' }, 'What it can\'t do yet'),
           h('ul', null,
@@ -1511,9 +1835,11 @@
             h('li', null, 'It doesn\'t show your chats from the Claude desktop app or claude.ai, only chats started here.'),
             h('li', null, 'No image or file attachments in Claude chats yet.'),
             h('li', null, 'Calendar: editing a repeating event changes only that one time. Reminders and colors per event are set in Google Calendar.'),
-            h('li', null, 'Mail: you write in plain text (it is sent with a matching HTML version). Drafts are saved to Gmail but reopening a draft to edit it happens in Gmail. Max 25 MB per email.'),
+            h('li', null, 'Mail: Gmail\'s API has no snooze or scheduled send, so Gear Desk does them itself. They only happen while Gear Desk is running (the tray counts); if the PC is off, they happen as soon as it starts. They don\'t show in Gmail\'s own Scheduled or Snoozed folders. Snoozed mail waits under the label "Snoozed (Gear Desk)".'),
+            h('li', null, 'Mail: no Gmail categories tabs (Promotions, Social), no confidential mode, no undo after the undo window. Max 25 MB per email; bigger files need a Drive link. Inline images inside drafts you reopen are dropped.'),
+            h('li', null, 'Notifications are click-to-open only; Windows notification buttons (Archive, Reply) aren\'t available.'),
             h('li', null, 'Maps: shows Google\'s embedded map, place search and directions. Live traffic, Street View controls, saving places to your Google account and turn-by-turn navigation stay in Google Maps.'),
-            h('li', null, 'No notifications while the app is closed.'))),
+            h('li', null, 'Nothing runs once you Quit from the tray.'))),
       ];
     }
     const panel = Panel([{ id: sec.id, label: sec.label }], sec.id, () => {}, null, h('div', { class: 'scroll', style: 'flex:1;min-height:0;max-width:860px;padding-right:8px' }, content));
@@ -1547,17 +1873,105 @@
   function signIn() {
     busy('gsign', async () => {
       S.google = await call('google:signIn');
-      S.cal.events = null; S.tasks.items = null; S.tasks.lists = null; S.mail.items = null;
-      toast('Google connected.');
-      loadFor('home');
+      resetGoogleData();
+      toast('Google connected as ' + S.google.email + '.');
+      loadSignature();
+      loadFor(S.screen === 'settings' ? 'home' : S.screen);
+      loadCal();
+      pollUnread();
     });
   }
-  function signOut() {
-    if (!confirmInline('gout')) return;
+  function resetGoogleData() {
+    S.cal.events = null; S.cal.cals = null; S.tasks.items = null; S.tasks.lists = null; S.tasks.listId = null;
+    S.mail.items = null; S.mail.labels = null; S.mail.thread = null; S.mail.open = null; S.mail.sel = null; S.mail.unread = 0; S.mail.unreadItems = null;
+    S.compose = null; S.mailTab = 'read'; S.filters = null; S.signature = null; S.filterDraft = null; sigEl = null; editorEl = null; editorFor = null;
+  }
+  function signOut(email) {
+    if (!confirmInline('gout' + email)) return;
     busy('gout', async () => {
-      S.google = await call('google:signOut');
-      S.cal.events = null; S.tasks.items = null; S.tasks.lists = null; S.mail.items = null; S.mail.thread = null; S.mail.open = null; S.mail.unread = 0; S.mail.unreadItems = null;
+      S.google = await call('google:signOut', email);
+      resetGoogleData();
+      if (S.google.connected) { loadSignature(); loadFor(S.screen); }
+      pollUnread();
     });
+  }
+  async function switchAccount(email) {
+    try {
+      S.google = await call('google:use', email);
+      resetGoogleData();
+      loadSignature();
+      loadFor(S.screen);
+      loadCal();
+      pollUnread();
+      toast('Using ' + email);
+    } catch (e) { toast(e.message, true); }
+  }
+  async function loadSignature() {
+    if (!S.google.connected) return;
+    try { S.signature = await call('mail:signature'); if (document.activeElement !== sigEl) sigEl = null; render(); } catch { S.signature = null; }
+  }
+
+  // Settings > Mail
+  let sigEl = null;
+  function SigEditor() {
+    if (!sigEl) {
+      sigEl = h('div', { id: 'sig-editor', class: 'dfield editor sig', contenteditable: 'true', role: 'textbox', 'aria-label': 'Signature' });
+      sigEl.innerHTML = S.signature ? sanitizeHtml(S.signature.html) : '';
+      sigEl.addEventListener('paste', (e) => { e.preventDefault(); document.execCommand('insertText', false, e.clipboardData.getData('text/plain')); });
+    }
+    return sigEl;
+  }
+  function MailSettings(set, segs) {
+    if (!S.google.connected) return [h('div', { class: 'help' }, 'Sign in to Google first (Google account).')];
+    if (S.filters === null && !S.busy.filters) { S.busy.filters = true; call('mail:filters').then((f) => { S.filters = f; }).catch((e) => { S.filters = []; toast(e.message, true); }).finally(() => { S.busy.filters = false; render(); }); }
+    if (!S.mail.labels) call('mail:labels').then((l) => { S.mail.labels = l; render(); }).catch(() => {});
+    const f = S.filterDraft || (S.filterDraft = blankFilter());
+    const chk = (k, label) => h('label', { style: 'display:inline-flex;gap:6px;align-items:center;margin-right:12px;cursor:pointer' }, h('input', { class: 'chk', type: 'checkbox', checked: f[k], onchange: (e) => { f[k] = e.target.checked; } }), label);
+    const inp = (k, ph) => h('input', { id: 'flt-' + k, class: 'dfield', style: 'flex:1;min-width:140px', placeholder: ph, value: f[k], oninput: (e) => { f[k] = e.target.value; } });
+    return [
+      set('Signature', h('div', null, SigEditor(),
+        h('div', { style: 'display:flex;gap:6px;margin-top:6px;align-items:center' },
+          h('button', { class: 'gbtn sm', type: 'button', disabled: S.busy.sig, onclick: saveSignature }, 'Save to Gmail'),
+          h('span', { class: 'help' }, 'Added to new emails, replies and forwards. Saved in Gmail, so it\'s used on gmail.com too.')))),
+      set('Undo send', segs([[0, 'Off'], [5, '5 s'], [10, '10 s'], [20, '20 s'], [30, '30 s']], Number(S.settings.undoSeconds), (v) => saveSetting({ undoSeconds: v })), h('div', { class: 'help', style: 'margin-top:4px' }, 'How long you have to press Undo after Send.')),
+      h('div', { class: 'hd', style: 'font-size:18px;color:#ecebe4;margin:16px 0 6px' }, 'Filters'),
+      S.filters === null ? Loading() : S.filters.length ? h('div', { style: 'display:flex;flex-direction:column;gap:6px' }, S.filters.map((x) => {
+        const d = describeFilter(x);
+        return h('div', { class: 'set', style: 'align-items:center' }, h('span', { class: 'k', style: 'width:auto;flex:1' }, 'Mail ' + d.crit + ': ' + d.acts),
+          h('div', null, h('button', { class: 'gbtn sm warn', type: 'button', onclick: () => deleteFilter(x) }, 'Delete')));
+      })) : h('div', { class: 'help' }, 'No filters yet.'),
+      h('div', { class: 'hd', style: 'font-size:16px;color:#ecebe4;margin:14px 0 6px' }, 'New filter'),
+      h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' }, inp('from', 'From'), inp('to', 'To'), inp('subject', 'Subject has'), inp('query', 'Has the words')),
+      h('div', { style: 'margin-top:8px' }, chk('hasAttachment', 'Has attachment')),
+      h('div', { style: 'margin-top:8px;line-height:2' }, h('b', { style: 'margin-right:10px' }, 'Then:'),
+        chk('archive', 'Skip the inbox'), chk('markRead', 'Mark as read'), chk('star', 'Star it'), chk('important', 'Mark important'), chk('neverSpam', 'Never send to spam'), chk('trash', 'Delete it'),
+        h('select', { class: 'dfield', style: 'min-height:30px', 'aria-label': 'Apply label', onchange: (e) => { f.labelId = e.target.value; } },
+          h('option', { value: '' }, 'Apply label: none'), (S.mail.labels || []).filter((l) => !l.system).map((l) => h('option', { value: l.id, selected: f.labelId === l.id ? 'selected' : null }, 'Apply label: ' + l.name)))),
+      h('div', { style: 'display:flex;gap:6px;margin-top:10px' },
+        h('button', { class: 'gbtn', type: 'button', disabled: S.busy.flt, onclick: saveFilter }, 'Create filter'),
+        h('button', { class: 'gbtn', type: 'button', onclick: () => { S.filterDraft = blankFilter(); render(); } }, 'Clear')),
+      h('div', { class: 'help', style: 'margin-top:8px' }, 'Filters run in Gmail on new mail as it arrives, even when Gear Desk is closed. They don\'t change mail you already have.'),
+    ];
+  }
+  function saveSignature() {
+    busy('sig', async () => {
+      const html = sanitizeHtml(sigEl ? sigEl.innerHTML : '');
+      await call('mail:setSignature', html);
+      S.signature = { ...(S.signature || {}), html };
+      toast('Signature saved to Gmail.');
+    });
+  }
+  function saveFilter() {
+    busy('flt', async () => {
+      await call('mail:createFilter', S.filterDraft);
+      S.filterDraft = blankFilter();
+      S.filters = await call('mail:filters');
+      toast('Filter created.');
+    });
+  }
+  function deleteFilter(x) {
+    if (!confirmInline('flt' + x.id)) return;
+    busy('fltdel', async () => { await call('mail:deleteFilter', x.id); S.filters = S.filters.filter((y) => y.id !== x.id); toast('Filter deleted.'); });
   }
 
   // =====================================================================
@@ -1567,7 +1981,9 @@
   function palItems() {
     const cmds = [
       { label: 'New Claude chat', icon: 'plus', run: () => newChat() },
-      { label: 'Write an email', icon: 'mail', run: () => { S.compose = blankCompose(); S.mailTab = 'write'; go('mail'); } },
+      { label: 'Write an email', icon: 'mail', run: () => compose() },
+      { label: 'Scheduled and snoozed mail', icon: 'cal', run: () => { S.mail.label = '__queue'; go('mail'); } },
+      { label: 'Mail filters and signature', icon: 'settings', run: () => { S.setSec = 'mail'; go('settings'); } },
       { label: 'New calendar event', icon: 'cal', run: () => { S.ev = null; S.calTab = 'edit'; go('calendar'); } },
       { label: 'Directions…', icon: 'pin', run: () => { S.maps.tab = 'dir'; go('maps'); } },
       { label: 'Add a task', icon: 'tasks', run: () => { go('tasks'); setTimeout(() => { const t = document.getElementById('nt-title'); if (t) t.focus(); }, 80); } },
@@ -1608,15 +2024,21 @@
     if ((e.ctrlKey || e.metaKey) && (e.key === 'n' || e.key === 'N')) { e.preventDefault(); newChat(); return; }
     if (e.key === 'Escape' && S.palOpen) { S.palOpen = false; render(); return; }
     const t = e.target;
-    const typing = t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && /^(text|search|email|password|)$/i.test(t.type || '')));
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && S.screen === 'mail' && S.mailTab === 'write' && S.compose && t && t.closest && t.closest('.wcard')) { e.preventDefault(); sendMail(); return; }
+    if (!S.palOpen && mailKey(e)) return;
+    const typing = t && (t.isContentEditable || t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && /^(text|search|email|password|url|)$/i.test(t.type || '')));
     if (typing && S.settings.keySounds && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 || e.key === 'Enter' || e.key === 'Backspace')) window.Sounds.key(e.key);
   });
 
   desk.on('claude:event', onClaudeEvent);
   desk.on('win:state', (s) => { S.maximized = s.maximized; });
-  desk.on('notify:click', (r) => {
+  desk.on('queue:changed', (q) => { S.queue = q || []; render(); });
+  desk.on('notify:click', async (r) => {
     if (!r) return;
-    if (r.screen === 'mail') { S.mail.label = 'INBOX'; S.mail.q = ''; go('mail'); loadMail(true); if (r.thread) openThread({ id: r.thread }); }
+    if (r.screen === 'compose') { compose(); return; }
+    if (r.screen === 'poll') { pollUnread(); toast('Checking mail…'); return; }
+    if (r.account && r.account !== S.google.email && S.google.accounts && S.google.accounts.includes(r.account)) await switchAccount(r.account);
+    if (r.screen === 'mail') { S.mail.label = 'INBOX'; S.mail.q = ''; S.mail.items = null; go('mail'); loadMail(true); if (r.thread) openThread({ id: r.thread }); }
     else if (r.screen === 'calendar') { S.cal.sel = r.event; S.calTab = 'event'; go('calendar'); }
   });
 
@@ -1633,6 +2055,8 @@
     loadFor(S.screen);
     // Keep mail and calendar fresh while the app is open.
     try { S.maps.key = await call('maps:getKey'); } catch {}
+    try { S.queue = await call('queue:list'); } catch {}
+    loadSignature();
     pollUnread();
     loadCal();
     setInterval(() => { if (S.google.connected) { pollUnread(); loadCal(); if (S.screen === 'mail') loadMail(); } }, 90000);
