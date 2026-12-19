@@ -29,14 +29,20 @@ window.Sounds = (() => {
       o.connect(og).connect(out); o.start(t); o.stop(t + 0.1);
       // muffled contact
       const n = c.createBufferSource(); n.buffer = thockNoise; n.playbackRate.value = r;
-      const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1100 * r; lp.Q.value = 0.8;
+      const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2400 * r; lp.Q.value = 0.9;
       const ng = c.createGain();
-      ng.gain.setValueAtTime(0.0001, t); ng.gain.exponentialRampToValueAtTime(0.6, t + 0.0015); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.035);
+      ng.gain.setValueAtTime(0.0001, t); ng.gain.exponentialRampToValueAtTime(0.75, t + 0.0015); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
       n.connect(lp).connect(ng).connect(out); n.start(t); n.stop(t + 0.05);
+      // crisp click on top
+      const k = c.createBufferSource(); k.buffer = thockNoise; k.playbackRate.value = 1.3 * r;
+      const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 3800 * r; bp.Q.value = 1.4;
+      const kg = c.createGain();
+      kg.gain.setValueAtTime(0.0001, t); kg.gain.exponentialRampToValueAtTime(0.5, t + 0.001); kg.gain.exponentialRampToValueAtTime(0.0001, t + 0.012);
+      k.connect(bp).connect(kg).connect(out); k.start(t); k.stop(t + 0.03);
     } catch {}
   }
-  const tick = () => thock(0.32, 150);
-  const release = () => thock(0.12, 210);
+  const tick = () => thock(0.32, 190);
+  const release = () => thock(0.12, 270);
   function key(k) {
     try {
       const c = audio(); const t = c.currentTime + 0.002;
