@@ -216,10 +216,13 @@
     const mail = document.getElementById('mail-slot');
     if (mail && S.mail.open) {
       want['mail-slot'] = floatFrame('mail-slot', S.mail.open.id, (el) => {
-        el.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
+        // Full HTML email in its own origin and security policy; scripts never run.
+        el.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox allow-forms');
         el.setAttribute('title', 'Email body');
-        el.removeAttribute('src');
-        el.srcdoc = mailDoc(S.mail.open);
+        el.removeAttribute('srcdoc');
+        el.src = 'about:blank';
+        const want = S.mail.open.id;
+        call('mail:view', mailDoc(S.mail.open)).then((url) => { if (S.mail.open && S.mail.open.id === want) el.src = url; }).catch(() => { el.srcdoc = mailDoc(S.mail.open); });
       });
     }
     const map = document.getElementById('map-slot');
@@ -1251,9 +1254,31 @@
   }
 
   function mailDoc(msg) {
-    const head = '<!doctype html><meta charset="utf-8"><base target="_blank"><style>html{background:#fff}body{margin:14px;font:14px/1.5 "Segoe UI",system-ui,sans-serif;color:#222;overflow-wrap:anywhere}img{max-width:100%;height:auto}pre{white-space:pre-wrap;font:inherit}blockquote{margin:0 0 0 8px;padding-left:8px;border-left:2px solid #ccc;color:#555}</style>';
-    if (msg.html) return head + msg.html.replace(/<script[\s\S]*?<\/script>/gi, '');
-    return head + '<pre>' + escText(msg.text).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1">$1</a>') + '</pre>';
+    // Keep the sender's layout; only add a white page, links in a new window,
+    // and images that fit. Scripts are blocked by the viewer's policy anyway.
+    const base = '<meta charset="utf-8"><base target="_blank"><style>html{background:#fff}body{margin:12px;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style>';
+    if (msg.html) {
+      const html = msg.html.replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<meta[^>]+http-equiv[^>]*>/gi, '').replace(/<base[^>]*>/gi, '');
+      if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => m + base);
+      return '<!doctype html><html><head>' + base + '<style>body{font:14px/1.5 "Segoe UI",system-ui,sans-serif;color:#222}</style></head><body>' + html + '</body></html>';
+    }
+    return '<!doctype html><html><head>' + base + '<style>body{font:14px/1.5 "Segoe UI",system-ui,sans-serif;color:#222}pre{white-space:pre-wrap;font:inherit}</style></head><body><pre>' + escText(msg.text).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1">$1</a>') + '</pre></body></html>';
+  }
+
+  // Verification / sign-in codes: find them so they can be copied in one click.
+  function findCodes(msg) {
+    const text = ((msg.subject || '') + '\n' + (msg.text || htmlToText(msg.html))).slice(0, 6000);
+    if (!/\b(code|otp|passcode|verification|verify|pin|one[- ]time|2fa|security|login|sign[- ]in)\b/i.test(text)) return [];
+    const out = new Set();
+    const re = /\b([0-9]{4,8}|[0-9]{3}[- ][0-9]{3}|(?=[A-Z0-9]*[0-9])(?=[A-Z0-9]*[A-Z])[A-Z0-9]{6,8})\b/g;
+    let m;
+    while ((m = re.exec(text)) && out.size < 3) {
+      const near = text.slice(Math.max(0, m.index - 120), m.index + m[0].length + 40);
+      if (!/(code|otp|passcode|verif|pin|one[- ]time|2fa|security|log ?in|sign[- ]in)/i.test(near)) continue;
+      if (/^(19|20)\d\d$/.test(m[1]) && /(19|20)\d\d/.test(near.replace(m[1], ''))) continue; // looks like a year
+      out.add(m[1]);
+    }
+    return [...out];
   }
 
   const fmtSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
@@ -1358,6 +1383,7 @@
       m.attachments.length ? h('div', { class: 'atts' }, m.attachments.map((a) => h('div', { class: 'att' }, icon('clip', 14), h('span', { class: 'an', title: a.name }, a.name), h('span', { class: 'as' }, fmtSize(a.size)),
         h('button', { class: 'gbtn sm', type: 'button', onclick: () => openAtt(m, a) }, 'Open'),
         h('button', { class: 'gbtn sm', type: 'button', onclick: () => saveAtt(m, a) }, icon('save', 13), 'Save')))) : null,
+      findCodes(m).length ? h('div', { class: 'codes' }, findCodes(m).map((c) => h('button', { class: 'codechip', type: 'button', title: 'Copy code', onclick: () => call('clip:write', c.replace(/[- ]/g, '')).then(() => toast('Copied ' + c)).catch((e) => toast(e.message, true)) }, h('span', null, 'Code'), h('b', null, c), icon('save', 13), 'Copy'))) : null,
       h('div', { id: 'mail-slot', class: 'mailframe' }));
   }
 
@@ -1963,7 +1989,7 @@
       ];
     } else {
       content = [
-        set('Version', 'Workspace 0.5.0'),
+        set('Version', 'Workspace 0.5.1'),
         h('div', { class: 'help', style: 'margin-top:10px' },
           h('div', { class: 'hd', style: 'font-size:18px;color:#ecebe4' }, 'What it can\'t do yet'),
           h('ul', null,
