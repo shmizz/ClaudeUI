@@ -203,21 +203,46 @@ async function accessToken() {
   return t.access_token;
 }
 
+function isRateLimited(res) {
+  if (res.status === 429) return true;
+  if (res.status !== 403) return false;
+  // Only peek: a 403 for scopes or permissions must not be retried.
+  return res.__rl === true;
+}
+
 async function api(url, { method = 'GET', body, query } = {}) {
   const u = new URL(url);
   if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null) u.searchParams.set(k, String(v));
-  const doFetch = async () => fetch(u, {
-    method,
-    headers: { Authorization: 'Bearer ' + (await accessToken()), ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  const doFetch = async () => {
+    const r = await fetch(u, {
+      method,
+      headers: { Authorization: 'Bearer ' + (await accessToken()), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (r.status !== 403) return r;
+    // Read the 403 body once to tell a quota error from a permission error.
+    const text = await r.text().catch(() => '');
+    const copy = new Response(text, { status: r.status, statusText: r.statusText, headers: r.headers });
+    copy.__rl = /rateLimitExceeded|userRateLimitExceeded|Quota exceeded|quota metric/i.test(text);
+    return copy;
+  };
   let res = await doFetch();
   if (res.status === 401 && cur()) { cur().expires_at = 0; res = await doFetch(); }
+  // Rate limits (429, or 403 "quota"/"rate limit"): wait and retry with
+  // exponential backoff, honouring Retry-After, up to about a minute in total.
+  for (let attempt = 0; attempt < 6 && isRateLimited(res); attempt++) {
+    const ra = Number(res.headers.get('retry-after'));
+    const wait = ra > 0 ? Math.min(ra, 30) * 1000 : Math.min(32000, 1000 * 2 ** attempt) + Math.floor(Math.random() * 500);
+    await res.text().catch(() => {});
+    await new Promise((r) => setTimeout(r, wait));
+    res = await doFetch();
+  }
   if (res.status === 204) return {};
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     let msg = (data.error && (data.error.message || data.error)) || res.statusText;
     if (res.status === 403 && /insufficient|scope/i.test(String(msg))) msg = 'This needs extra permission. Go to Settings > Google account and press Sign in again.';
+    else if (/quota|rate limit/i.test(String(msg))) msg = 'Google says too many requests this minute. Wait a minute and try again.';
     throw new Error(`Google (${res.status}): ${msg}`);
   }
   return data;
@@ -429,6 +454,7 @@ async function threads({ label = 'INBOX', q = '', pageToken } = {}) {
       unread: lbl.has('UNREAD'),
       starred: lbl.has('STARRED'),
       labels: [...lbl],
+      msgIds: msgs.map((m) => m.id),
     };
   });
   return { items, nextPageToken: r.nextPageToken || null };
@@ -527,6 +553,47 @@ function modifyThread(id, add, remove) {
 
 function trashThread(id) {
   return api(GM + '/threads/' + enc(id) + '/trash', { method: 'POST' });
+}
+
+// ---------- Bulk actions ----------
+// messages.batchModify takes up to 1000 message ids for one 50-unit call,
+// instead of one 10-unit call per conversation.
+const BULK = {
+  trash: [['TRASH'], []], untrash: [[], ['TRASH']], archive: [[], ['INBOX']], inbox: [['INBOX'], []],
+  read: [[], ['UNREAD']], unread: [['UNREAD'], []], spam: [['SPAM'], ['INBOX']], notspam: [['INBOX'], ['SPAM']], star: [['STARRED'], []], unstar: [[], ['STARRED']],
+};
+async function batchModify(ids, add, remove) {
+  for (let i = 0; i < ids.length; i += 1000) {
+    await api(GM + '/messages/batchModify', { method: 'POST', body: { ids: ids.slice(i, i + 1000), addLabelIds: add, removeLabelIds: remove } });
+  }
+}
+// Every message id matching a folder/search, up to a cap (500 per 5-unit page).
+async function matchingIds({ label, q, cap = 20000 }) {
+  const ids = [];
+  let pageToken;
+  do {
+    const r = await api(GM + '/messages', { query: { labelIds: label || undefined, q: q || undefined, maxResults: 500, pageToken, includeSpamTrash: label === 'TRASH' || label === 'SPAM' ? true : undefined } });
+    for (const m of r.messages || []) ids.push(m.id);
+    pageToken = r.nextPageToken;
+  } while (pageToken && ids.length < cap);
+  return { ids: ids.slice(0, cap), more: !!pageToken };
+}
+// action: one of BULK, or 'label:<id>' / 'unlabel:<id>'. target: { ids } or { label, q }.
+async function bulk(action, target) {
+  let add, remove;
+  if (BULK[action]) [add, remove] = BULK[action];
+  else if (/^label:/.test(action)) [add, remove] = [[action.slice(6)], []];
+  else if (/^unlabel:/.test(action)) [add, remove] = [[], [action.slice(8)]];
+  else throw new Error('Unknown action.');
+  const t = target && target.ids ? { ids: target.ids.map(String), more: false } : await matchingIds(target || {});
+  if (!t.ids.length) return { count: 0, ids: [], more: false };
+  await batchModify(t.ids, add, remove);
+  return { count: t.ids.length, ids: t.ids, more: t.more };
+}
+async function countMatching({ label, q }) {
+  if (!q && label) { const l = await api(GM + '/labels/' + enc(label)); return { count: l.messagesTotal || 0, exact: true }; }
+  const r = await api(GM + '/messages', { query: { labelIds: label || undefined, q: q || undefined, maxResults: 1 } });
+  return { count: r.resultSizeEstimate || 0, exact: false };
 }
 
 function untrashThread(id) {
@@ -726,5 +793,5 @@ module.exports = {
   calendars, events, createEvent, updateEvent, respond, quickAdd, deleteEvent,
   taskLists, tasks, addTask, setTaskDone, deleteTask,
   labels, unreadCount, threads, thread, attachment, modifyThread, trashThread, untrashThread, send, saveDraft, buildMime,
-  drafts, draft, updateDraft, sendDraft, deleteDraft, ensureLabel, createLabel, signature, setSignature, filters, createFilter, deleteFilter,
+  bulk, countMatching, drafts, draft, updateDraft, sendDraft, deleteDraft, ensureLabel, createLabel, signature, setSignature, filters, createFilter, deleteFilter,
 };

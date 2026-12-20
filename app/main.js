@@ -212,6 +212,8 @@ handle('mail:thread', (id) => google.thread(id));
 handle('mail:modify', (id, add, remove) => google.modifyThread(id, add, remove));
 handle('mail:trash', (id) => google.trashThread(id));
 handle('mail:untrash', (id) => google.untrashThread(id));
+handle('mail:bulk', (action, target) => google.bulk(action, target));
+handle('mail:count', (target) => google.countMatching(target));
 handle('mail:pickFiles', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], title: 'Attach files' });
   if (r.canceled) return [];

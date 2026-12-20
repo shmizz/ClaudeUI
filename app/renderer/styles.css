@@ -340,3 +340,9 @@ select.field{cursor:pointer}
 .codechip b{font:700 20px/1 Consolas,'Courier New',monospace;letter-spacing:2px;color:#111}
 .codechip:hover{background:#fff}
 .imgbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;padding:6px 10px;background:rgba(90,80,50,.12);border:1px dashed #8d8468;font-weight:500;font-size:15px;color:#3a352a}
+.bulkbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 6px;margin-top:4px;border-bottom:1px solid rgba(60,50,30,.25);font-size:15px;min-height:36px}
+.bulkbar .bhint{color:#5d5848;font-weight:500;font-size:14px}
+.bulkbar .slink{background:none;border:0;padding:0 2px;color:#3a352a;text-decoration:underline;cursor:pointer;font:inherit}
+.bulkbar .slink.strong{font-weight:700;color:#7a3d0c}
+.row.mcard .mpick{margin:0}
+.row.mcard.picked{background:rgba(181,104,32,.16)}

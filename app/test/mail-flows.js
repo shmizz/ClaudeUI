@@ -104,6 +104,40 @@ const assert = (c, m) => { if (!c) { console.log('FAIL:', m); process.exitCode =
   await p.screenshot({ path: path.join(out, 'reply.png') });
   await p.close();
 
+  // 4b. Bulk select + batch trash + undo; quick delete uses batch
+  p = await open('mail');
+  await p.click('.mpick >> nth=0');
+  await p.click('.mpick >> nth=2', { modifiers: ['Shift'] });
+  await p.waitForTimeout(150);
+  assert((await p.locator('.bulkbar b').innerText()) === '3 selected', 'shift-click selects a range');
+  await p.click('.bulkbar button:has-text("Trash")');
+  await p.waitForTimeout(300);
+  let bk = await calls(p, 'bulk');
+  assert(bk.length === 1 && bk[0][0] === 'trash' && bk[0][1].ids.length === 6, 'one batch call for 3 conversations (6 messages)');
+  assert(await p.locator('.mcard').count() === 0, 'trashed rows removed');
+  await p.screenshot({ path: path.join(out, 'bulk-done.png') });
+  await p.click('.toast button:has-text("Undo")');
+  await p.waitForTimeout(400);
+  bk = await calls(p, 'bulk');
+  assert(bk[1][0] === 'untrash' && bk[1][1].ids.length === 6, 'undo restores the same messages');
+  await p.click('.bulkbar input.chk');
+  await p.waitForTimeout(150);
+  await p.click('text=Select all matching this folder');
+  await p.waitForTimeout(250);
+  assert(/All 1,234 matching/.test(await p.locator('.bulkbar b').innerText()), 'select all matching shows the count');
+  await p.screenshot({ path: path.join(out, 'bulk-all.png') });
+  await p.click('.bulkbar button:has-text("Archive")');
+  await p.click('.bulkbar button:has-text("Archive")');
+  await p.waitForTimeout(300);
+  bk = await calls(p, 'bulk');
+  assert(bk[2][0] === 'archive' && bk[2][1].label === 'INBOX' && !bk[2][1].ids, 'archive all matching runs server-side by folder');
+  await p.click('.mdel >> nth=0');
+  await p.waitForTimeout(300);
+  bk = await calls(p, 'bulk');
+  assert(bk[3] && bk[3][0] === 'trash' && bk[3][1].ids.length === 2, 'quick delete uses one batch call');
+  const polls = await p.evaluate(() => window.__calls.length);
+  await p.close();
+
   // 5. Drafts: open, sanitize, save
   p = await open('mail');
   await p.click('.mode:has-text("Drafts")');

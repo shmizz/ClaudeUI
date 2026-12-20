@@ -432,7 +432,15 @@
   // Unread inbox conversations, for the badge, the Desk card and notifications.
   const seenUnread = new Set();
   let unreadSeeded = false;
-  async function pollUnread() {
+  // Coalesce unread checks: each one costs Gmail quota, and bulk actions
+  // used to trigger one per email. At most one every 15 s.
+  let pollLast = 0, pollTimer = null;
+  function pollUnread() {
+    const wait = 15000 - (Date.now() - pollLast);
+    if (wait <= 0) { pollLast = Date.now(); return pollUnreadNow(); }
+    if (!pollTimer) pollTimer = setTimeout(() => { pollTimer = null; pollLast = Date.now(); pollUnreadNow(); }, wait);
+  }
+  async function pollUnreadNow() {
     if (!S.google.connected) return;
     try {
       const all = await call('mail:pollAll');
@@ -1292,7 +1300,7 @@
   function MailScreen() {
     if (!S.google.connected) return [Sheet(h('div', { class: 'sh-head' }, h('h1', { class: 'hd' }, 'Mail')), NeedGoogle('mail')), Panel([{ id: 'x', label: 'Read' }], 'x', () => {}, null)];
     const items = S.mail.items || [];
-    const setLabel = (l) => { S.mail.label = l; S.mail.items = null; S.mail.next = null; S.mail.sel = null; S.mail.thread = null; S.mail.open = null; if (l !== '__queue') loadMail(true); render(); };
+    const setLabel = (l) => { S.mail.label = l; selIds().clear(); S.mail.selAll = false; S.mail.items = null; S.mail.next = null; S.mail.sel = null; S.mail.thread = null; S.mail.open = null; if (l !== '__queue') loadMail(true); render(); };
     const main = [['INBOX', 'Inbox'], ['STARRED', 'Starred'], ['SENT', 'Sent'], ['DRAFT', 'Drafts']];
     const others = [{ id: '__queue', name: `Scheduled & snoozed (${S.queue.length})` }, ...(S.mail.labels || []).filter((l) => !main.some(([id]) => id === l.id))];
     const inQueue = S.mail.label === '__queue';
@@ -1314,10 +1322,11 @@
           h('span', { class: 'nm' }, (q.kind === 'snooze' ? 'Snoozed: ' : 'Send: ') + (q.subject || '(no subject)'), h('span', { class: 'sub' }, (q.kind === 'snooze' ? 'Back in inbox ' : 'Goes ') + fmtWhen(q.at) + (q.to ? ' · to ' + q.to : '') + (S.google.accounts.length > 1 ? ' · ' + q.account : '') + (q.error ? ' · failed: ' + q.error : ''))),
           h('button', { class: 'gbtn sm', type: 'button', onclick: () => cancelQueued(q) }, q.kind === 'snooze' ? 'Unsnooze' : 'Cancel'), h('span'))) :
           h('div', { class: 'empty' }, 'Nothing scheduled or snoozed.')) :
+      !inQueue && items.length ? BulkBar(items) : null,
       h('div', { class: 'list', 'data-scroll': 'mail-list-' + S.mail.label },
         S.mail.err ? Err(S.mail.err, () => loadMail(true)) : S.mail.items === null ? Loading() : [
-          items.length ? items.map((m) => h('div', { class: 'row mcard' + (m.unread ? ' unread' : '') + (S.mail.sel === m.id ? ' sel' : ''), onclick: () => openThread(m) },
-            m.unread ? h('span', { class: 'reddot' }) : h('span'),
+          items.length ? items.map((m, i) => h('div', { class: 'row mcard' + (m.unread ? ' unread' : '') + (S.mail.sel === m.id ? ' sel' : '') + (selIds().has(m.id) ? ' picked' : ''), onclick: () => openThread(m) },
+            h('input', { type: 'checkbox', class: 'chk mpick', checked: selIds().has(m.id), 'aria-label': 'Select', onclick: (e) => { e.stopPropagation(); pickRow(m, i, e.target.checked, e.shiftKey); } }),
             icon(m.draft ? 'save' : m.starred ? 'star' : 'mail', 16),
             h('span', { class: 'nm' }, (m.draft ? 'Draft to: ' + (nameOf(m.to) || '(nobody yet)') : S.mail.label === 'SENT' ? 'To: ' + nameOf(m.to) : nameOf(m.from)) + (m.count > 1 ? `  (${m.count})` : ''), h('span', { class: 'sub' }, decodeEntities(m.subject) + ' — ' + decodeEntities(m.snippet))),
             h('span', { class: 'meta' }, fmtShort(new Date(m.date))),
@@ -1325,7 +1334,7 @@
             h('div', { class: 'empty' }, S.mail.q ? 'No mail matches.' : 'Nothing here.'),
           S.mail.next ? h('div', { style: 'padding:8px 0' }, h('button', { class: 'gbtn sm', type: 'button', disabled: S.mail.loading, onclick: () => loadMail(false, true) }, S.mail.loading ? h('span', { class: 'spin' }) : 'Load more')) : null,
         ]),
-      h('div', { class: 'kbhint' }, 'Keys: C write · R reply · A reply all · F forward · E archive · # trash · S star · U unread · J/K next/previous · / search'),
+      h('div', { class: 'kbhint' }, 'Keys: X select · C write · R reply · A reply all · F forward · E archive · # trash · S star · U unread · J/K next/previous · / search'),
     );
 
     let body;
@@ -1436,11 +1445,72 @@
     if (S.screen !== 'mail') go('mail'); else render();
   }
 
+  // ---------- multi-select and bulk actions (Gmail batchModify) ----------
+  const selIds = () => S.mail.selIds || (S.mail.selIds = new Set());
+  let lastPick = -1;
+  function pickRow(m, i, on, shift) {
+    const set = selIds();
+    const items = S.mail.items || [];
+    if (shift && lastPick >= 0) { const [a, b] = [Math.min(lastPick, i), Math.max(lastPick, i)]; for (let k = a; k <= b; k++) on ? set.add(items[k].id) : set.delete(items[k].id); }
+    else on ? set.add(m.id) : set.delete(m.id);
+    lastPick = i;
+    S.mail.selAll = false;
+    render();
+  }
+  const INVERSE = { trash: 'untrash', archive: 'inbox', inbox: 'archive', read: 'unread', unread: 'read', spam: 'notspam', notspam: 'spam', star: 'unstar', unstar: 'star' };
+  const LEAVES = { trash: true, archive: (l) => l === 'INBOX', spam: true, notspam: (l) => l === 'SPAM', inbox: (l) => l !== 'INBOX' && l !== 'STARRED' };
+  function BulkBar(items) {
+    const set = selIds();
+    const n = items.filter((m) => set.has(m.id)).length;
+    const allPage = n === items.length && n > 0;
+    const act = (label, action, cls) => h('button', { class: 'gbtn sm' + (cls ? ' ' + cls : ''), type: 'button', disabled: !!S.busy.bulk, onclick: () => runBulk(action) }, label);
+    return h('div', { class: 'bulkbar' },
+      h('input', { type: 'checkbox', class: 'chk', checked: allPage, 'aria-label': 'Select all on this page', onclick: () => { if (allPage) set.clear(); else items.forEach((m) => set.add(m.id)); S.mail.selAll = false; render(); } }),
+      !n ? h('span', { class: 'bhint' }, 'Select emails to act on many at once (Shift-click selects a range)') : [
+        h('b', null, S.mail.selAll ? `All ${S.mail.matchCount ? (S.mail.matchExact ? '' : '~') + S.mail.matchCount.toLocaleString() : ''} matching` : `${n} selected`),
+        S.busy.bulk ? h('span', { class: 'spin' }) : null,
+        act('Trash', 'trash', 'warn'), S.mail.label === 'INBOX' ? act('Archive', 'archive') : act('To inbox', 'inbox'), act('Read', 'read'), act('Unread', 'unread'), S.mail.label === 'SPAM' ? act('Not spam', 'notspam') : act('Spam', 'spam'),
+        h('select', { class: 'field', style: 'min-height:28px;padding:0 4px;font-size:15px;max-width:90px', 'aria-label': 'Label selected', onchange: (e) => { const v = e.target.value; e.target.value = ''; if (v) runBulk(v); } },
+          h('option', { value: '' }, 'Label…'), (S.mail.labels || []).filter((l) => !l.system).map((l) => h('option', { value: 'label:' + l.id }, l.name))),
+        h('button', { class: 'slink', type: 'button', onclick: () => { set.clear(); S.mail.selAll = false; render(); } }, 'Clear'),
+        allPage && S.mail.next && !S.mail.selAll ? h('button', { class: 'slink strong', type: 'button', onclick: selectAllMatching }, 'Select all matching this ' + (S.mail.q ? 'search' : 'folder')) : null,
+      ]);
+  }
+  function selectAllMatching() {
+    S.mail.selAll = true; S.mail.matchCount = 0; render();
+    call('mail:count', { label: S.mail.label, q: S.mail.q || undefined }).then((r) => { S.mail.matchCount = r.count; S.mail.matchExact = r.exact; render(); }).catch(() => {});
+  }
+  function runBulk(action) {
+    const items = S.mail.items || [];
+    const set = selIds();
+    const picked = items.filter((m) => set.has(m.id) && !m.draft);
+    const all = !!S.mail.selAll;
+    if (!picked.length && !all) return;
+    if (all && !confirmInline('bulk' + action)) return;
+    const label = S.mail.label;
+    busy('bulk', async () => {
+      const target = all ? { label, q: S.mail.q || undefined } : { ids: picked.flatMap((m) => m.msgIds || []) };
+      const r = await call('mail:bulk', action, target);
+      const leaves = typeof LEAVES[action] === 'function' ? LEAVES[action](label) : !!LEAVES[action];
+      const pickedIds = new Set(picked.map((m) => m.id));
+      if (all) { S.mail.items = null; S.mail.next = null; loadMail(true); }
+      else if (leaves) S.mail.items = items.filter((m) => !pickedIds.has(m.id));
+      else for (const m of picked) { if (action === 'read') m.unread = false; if (action === 'unread') m.unread = true; if (action === 'star') m.starred = true; if (action === 'unstar') m.starred = false; }
+      if (S.mail.sel && (all || pickedIds.has(S.mail.sel)) && leaves) { S.mail.sel = null; S.mail.thread = null; S.mail.open = null; }
+      set.clear(); S.mail.selAll = false;
+      const inv = /^label:/.test(action) ? 'unlabel:' + action.slice(6) : INVERSE[action];
+      const what = { trash: 'Moved to trash', archive: 'Archived', inbox: 'Moved to inbox', read: 'Marked read', unread: 'Marked unread', spam: 'Marked as spam', notspam: 'Moved to inbox' }[action] || 'Label added';
+      toast(`${what}: ${r.count.toLocaleString()} email${r.count === 1 ? '' : 's'}${r.more ? ' (stopped at 20,000; run it again for the rest)' : ''}.`, false, inv ? { label: 'Undo', run: () => busy('bulk', async () => { await call('mail:bulk', inv, { ids: r.ids }); S.mail.items = null; loadMail(true); pollUnread(); toast('Undone.'); }) } : null, 10000);
+      pollUnread();
+    });
+  }
+
   // Quick delete from the list: trash a thread (Undo puts it back) or delete a draft.
   function quickDelete(m) {
     const label = S.mail.label;
     busy('del:' + m.id, async () => {
       if (m.draft) await call('mail:deleteDraft', m.draftId);
+      else if (m.msgIds && m.msgIds.length) await call('mail:bulk', 'trash', { ids: m.msgIds });
       else await call('mail:trash', m.id);
       const list = S.mail.items || [];
       const at = list.findIndex((x) => x.id === m.id);
@@ -1448,7 +1518,7 @@
       if (S.mail.sel === m.id) { S.mail.sel = null; S.mail.thread = null; S.mail.open = null; }
       if (m.draft) toast('Draft deleted.');
       else toast('Moved to trash.', false, { label: 'Undo', run: () => {
-        call('mail:untrash', m.id).then(() => {
+        (m.msgIds && m.msgIds.length ? call('mail:bulk', 'untrash', { ids: m.msgIds }) : call('mail:untrash', m.id)).then(() => {
           if (S.mail.label === label && S.mail.items && !S.mail.items.some((x) => x.id === m.id)) { S.mail.items.splice(Math.max(0, at), 0, m); render(); }
           pollUnread();
         }).catch((e) => toast(e.message, true));
@@ -1645,7 +1715,8 @@
     const list = S.mail.items || [];
     const i = list.findIndex((x) => x.id === S.mail.sel);
     const k = e.key;
-    if (k === 'c') compose();
+    if (k === 'x' && th) { const ix = list.findIndex((y) => y.id === th.id); if (ix >= 0) pickRow(list[ix], ix, !selIds().has(th.id), false); }
+    else if (k === 'c') compose();
     else if (k === '/') { const q = document.getElementById('mail-q'); if (q) q.focus(); }
     else if (k === 'j' && list.length) openThread(list[Math.min(list.length - 1, i + 1)]);
     else if (k === 'k' && list.length) openThread(list[Math.max(0, i - 1)]);
@@ -2019,7 +2090,7 @@
       ];
     } else {
       content = [
-        set('Version', 'Workspace 0.5.3'),
+        set('Version', 'Workspace 0.5.4'),
         h('div', { class: 'help', style: 'margin-top:10px' },
           h('div', { class: 'hd', style: 'font-size:18px;color:#ecebe4' }, 'What it can\'t do yet'),
           h('ul', null,
