@@ -7,6 +7,7 @@ A desktop app in the gear-screen look (burnt khaki paper, paper page tabs, white
 - **Tasks** – Google Tasks: switch lists, add with due date, tick off, delete
 - **Mail** – Gmail conversations for every folder and label, search with Gmail syntax; read with inline images; open or save attachments; reply, reply all, forward; rich text (bold, lists, links, quotes) with your Gmail signature; Cc/Bcc, attachments up to 25 MB; open, edit and send drafts; undo send; send later; snooze; filters; create labels; keyboard shortcuts; several Gmail accounts
 - **Maps** – Google map and directions (drive, transit, walk, bike) inside the app, places from your calendar, Home/Work, recent searches; needs a free Maps Embed API key
+- **Roadmap** – career skill radar for AI cybersecurity: pick a target role (AI Security Engineer, AI Red Teamer, ML Security Researcher, AI-powered SOC Analyst, AI Governance & Risk), tick milestones, see your gaps and next steps
 - **Desk** – today at a glance: next events, unread mail, tasks due, Claude chats
 - **Tray** – closing the window keeps it in the tray: notifications for new mail (every account) and event reminders, click opens the item; unread badge; optional start with Windows
 

@@ -1,7 +1,7 @@
 {
   "name": "gear-desk",
   "productName": "Workspace",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Claude Code, Google Calendar, Google Tasks and Gmail in one gear-screen styled desktop app.",
   "main": "main.js",
   "private": true,

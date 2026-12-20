@@ -5,7 +5,7 @@ const path = require('path');
   const out = process.argv[2] || '/tmp';
   const b = await chromium.launch();
   const errors = [];
-  for (const [screen, extra] of [['home'], ['claude'], ['calendar'], ['calendar', 'event'], ['calendar', 'edit'], ['tasks'], ['mail', 'mail'], ['mail', 'compose'], ['maps'], ['maps', 'key'], ['settings'], ['home', 'nogoogle'], ['home', 'palette']]) {
+  for (const [screen, extra] of [['home'], ['claude'], ['calendar'], ['calendar', 'event'], ['calendar', 'edit'], ['tasks'], ['mail', 'mail'], ['mail', 'compose'], ['maps'], ['maps', 'key'], ['roadmap'], ['settings'], ['home', 'nogoogle'], ['home', 'palette']]) {
     const p = await b.newPage({ viewport: { width: 1440, height: 900 } });
     p.on('pageerror', (e) => errors.push(screen + ': ' + e.message));
     p.on('console', (m) => { if (m.type() === 'error') errors.push(screen + ' console: ' + m.text()); });

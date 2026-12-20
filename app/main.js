@@ -36,6 +36,8 @@ const DEFAULT_SETTINGS = {
   trayOnClose: true,
   startWithWindows: true,
   undoSeconds: 10,
+  roadmapRole: 'aise',
+  roadmapDone: [],
 };
 
 function settings() {

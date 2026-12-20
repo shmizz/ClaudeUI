@@ -34,7 +34,7 @@
     { kind: 'text', key: 'b:0', text: 'Done. The tabs now:\n\n- use the paper texture\n- sit **behind** the sheet when inactive\n\n```css\n.ptab{filter:brightness(.62)}\n```' },
     { kind: 'note', text: 'Blocked by your permission mode: Bash. Change it in Settings > Claude Code if you want Claude to run these.' },
   ] }, { id: 'c2', title: 'Plan the calendar view', cwd: 'C:\\Users\\buh\\code\\ClaudeUI', sessionId: '', created: Date.now(), updated: Date.now() - 86400e3, items: [] }];
-  let settings = { cliPath: '', model: 'opus', permissionMode: 'acceptEdits', sounds: false, keySounds: false, texture: 'full', lastScreen: window.__screen || 'home', hiddenCals: [], home: '12 Main St, Springfield', work: '', recentPlaces: ['Taqueria'], notifyMail: true, notifyEvents: true, remindMinutes: 10, undoSeconds: 10, trayOnClose: true, startWithWindows: false };
+  let settings = { cliPath: '', model: 'opus', permissionMode: 'acceptEdits', sounds: false, keySounds: false, texture: 'full', lastScreen: window.__screen || 'home', hiddenCals: [], home: '12 Main St, Springfield', work: '', recentPlaces: ['Taqueria'], notifyMail: true, notifyEvents: true, remindMinutes: 10, undoSeconds: 10, trayOnClose: true, startWithWindows: false, roadmapRole: 'aise', roadmapDone: ['f1', 'f2', 'f3', 'f4', 'c1', 'c2', 'm1', 'm3', 'a1'] };
   const ok = (data) => Promise.resolve({ ok: true, data });
   const google = window.__noGoogle ? { hasClient: false, connected: false, email: '', accounts: [], needsReauth: false } : { hasClient: true, connected: true, email: 'you@gmail.com', accounts: ['you@gmail.com', 'work@company.example'], needsReauth: !!window.__reauth };
   let queue = [];

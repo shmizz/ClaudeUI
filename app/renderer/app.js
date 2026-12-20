@@ -63,6 +63,7 @@
     fwd: 'M14 9V5l7 7-7 7v-4c-5 0-8 1-11 5 1-6 4-11 11-11z',
     swap: 'M7 4v16 M3 8l4-4 4 4 M17 20V4 M13 16l4 4 4-4',
     save: 'M5 3h11l3 3v15H5z M8 3v6h8V3 M8 21v-7h8v7',
+    radar: 'M12 3l8 6-3 10H7L4 9z M12 8l4 3-1.5 5h-5L8 11z',
   };
   const icon = (name, size = 18, sw = 2) => {
     const ns = 'http://www.w3.org/2000/svg';
@@ -247,6 +248,7 @@
     { id: 'tasks', label: 'Tasks', icon: 'tasks' },
     { id: 'mail', label: 'Mail', icon: 'mail' },
     { id: 'maps', label: 'Maps', icon: 'pin' },
+    { id: 'roadmap', label: 'Roadmap', icon: 'radar' },
   ];
 
   function go(screen) {
@@ -329,6 +331,7 @@
       case 'tasks': return TasksScreen();
       case 'mail': return MailScreen();
       case 'maps': return MapsScreen();
+      case 'roadmap': return RoadmapScreen();
       case 'settings': return SettingsScreen();
       default: return HomeScreen();
     }
@@ -1618,6 +1621,137 @@
   }
 
   // =====================================================================
+  // ROADMAP (career skill radar: AI cybersecurity)
+  // =====================================================================
+  const AXES = [
+    ['net', 'Networking'], ['sys', 'Linux & Windows'], ['code', 'Python & scripting'], ['secfund', 'Security basics'],
+    ['offense', 'Offensive / red team'], ['defense', 'Defense / SOC / IR'], ['cloud', 'Cloud & DevSecOps'],
+    ['ml', 'ML & LLMs'], ['aisec', 'AI / LLM security'], ['gov', 'AI governance & risk'],
+  ];
+  const ROLES = {
+    aise: { label: 'AI Security Engineer', what: 'Secures AI products end to end: threat models LLM apps, builds guardrails, reviews model and data pipelines.', t: { net: 3, sys: 3, code: 4, secfund: 4, offense: 3, defense: 3, cloud: 4, ml: 3, aisec: 5, gov: 3 } },
+    red: { label: 'AI Red Teamer', what: 'Attacks AI systems before attackers do: prompt injection, jailbreaks, data leaks, tool abuse, then writes it up.', t: { net: 3, sys: 4, code: 4, secfund: 4, offense: 5, defense: 2, cloud: 3, ml: 3, aisec: 5, gov: 2 } },
+    research: { label: 'ML Security Researcher', what: 'Studies new attacks and defenses for models: adversarial examples, poisoning, model extraction, publishes findings.', t: { net: 2, sys: 3, code: 5, secfund: 3, offense: 3, defense: 2, cloud: 2, ml: 5, aisec: 5, gov: 2 } },
+    soc: { label: 'AI-powered SOC Analyst', what: 'Defends networks with AI tooling: detections, triage, incident response, and spotting attacks on AI systems.', t: { net: 4, sys: 4, code: 3, secfund: 4, offense: 2, defense: 5, cloud: 3, ml: 2, aisec: 3, gov: 2 } },
+    grc: { label: 'AI Governance & Risk', what: 'Makes AI use safe and compliant: risk assessments, policies, audits against NIST AI RMF, ISO 42001, EU AI Act.', t: { net: 2, sys: 2, code: 2, secfund: 4, offense: 1, defense: 2, cloud: 3, ml: 2, aisec: 3, gov: 5 } },
+  };
+  const STAGES = [
+    { name: '1. Foundations', items: [
+      ['f1', 'Networking basics: TCP/IP, DNS, HTTP, subnets, ports', { net: 2 }],
+      ['f2', 'Linux command line and Windows admin basics', { sys: 2 }],
+      ['f3', 'Python for automation: scripts, APIs, parsing logs', { code: 2 }],
+      ['f4', 'CompTIA Security+ (or equivalent knowledge)', { secfund: 2, net: 1 }],
+      ['f5', 'Home lab: VMs, a firewall, central logging', { sys: 1, net: 1, defense: 1 }],
+    ] },
+    { name: '2. Core security', items: [
+      ['c1', 'TryHackMe / Hack The Box learning paths (lots of hands-on rooms)', { offense: 2, sys: 1 }],
+      ['c2', 'Web app security: OWASP Top 10, Burp Suite', { offense: 1, secfund: 1 }],
+      ['c3', 'Blue team: SIEM, alert triage, incident response basics', { defense: 2 }],
+      ['c7', 'Detection engineering: write detection rules, threat hunting', { defense: 2 }],
+      ['c4', 'Cloud security basics: IAM, logging, misconfigurations (AWS or Azure)', { cloud: 2 }],
+      ['c5', 'Hands-on pentest cert (for example OSCP)', { offense: 2 }],
+      ['c6', 'A cloud security cert (for example AWS Security Specialty or AZ-500)', { cloud: 2 }],
+    ] },
+    { name: '3. AI and ML', items: [
+      ['m1', 'ML fundamentals course: training, evaluation, overfitting', { ml: 2, code: 1 }],
+      ['m2', 'Train and evaluate a model yourself (scikit-learn or PyTorch)', { ml: 1, code: 1 }],
+      ['m3', 'How LLMs work: tokens, embeddings, fine-tuning, RAG, agents and tool use', { ml: 2 }],
+      ['m4', 'Build an LLM app with RAG and tool calls, deployed in the cloud', { ml: 1, code: 1, cloud: 1 }],
+    ] },
+    { name: '4. AI security', items: [
+      ['a1', 'Learn the OWASP Top 10 for LLM Applications', { aisec: 2 }],
+      ['a2', 'Study MITRE ATLAS tactics and its case studies', { aisec: 1, offense: 1 }],
+      ['a3', 'Practice prompt injection and jailbreaks in AI CTFs and labs', { aisec: 1, offense: 1 }],
+      ['a4', 'Adversarial ML: evasion, data poisoning, model extraction', { aisec: 1, ml: 1 }],
+      ['a5', 'Secure your LLM app: guardrails, input/output checks, least-privilege tools, logging', { aisec: 1, defense: 1, cloud: 1 }],
+      ['a6', 'Red-team an AI system end to end and write a proper report', { aisec: 1, offense: 1 }],
+    ] },
+    { name: '5. Governance and career', items: [
+      ['g1', 'NIST AI Risk Management Framework and ISO/IEC 42001 basics', { gov: 2 }],
+      ['g2', 'EU AI Act essentials', { gov: 1 }],
+      ['g6', 'Write an AI risk assessment and usage policy for a real project', { gov: 2 }],
+      ['g3', 'Optional AI security cert (compare current options before paying)', { aisec: 1 }],
+      ['g4', 'Portfolio: GitHub projects, write-ups, CTF results', { code: 1, secfund: 1 }],
+      ['g5', 'Apply and network: AI Village at DEF CON, local security meetups', {}],
+    ] },
+  ];
+  const ALL_ITEMS = STAGES.flatMap((s) => s.items);
+  function myLevels() {
+    const done = new Set(S.settings.roadmapDone || []);
+    const lv = Object.fromEntries(AXES.map(([k]) => [k, 0]));
+    for (const [id, , pts] of ALL_ITEMS) if (done.has(id)) for (const [k, v] of Object.entries(pts)) lv[k] = Math.min(5, lv[k] + v);
+    return lv;
+  }
+  function toggleMilestone(id, on) {
+    const cur = new Set(S.settings.roadmapDone || []);
+    if (on) cur.add(id); else cur.delete(id);
+    saveSetting({ roadmapDone: [...cur] });
+  }
+
+  function Radar(you, target) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const el = (tag, attrs, ...kids) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v); kids.forEach((c) => e.appendChild(typeof c === 'string' ? document.createTextNode(c) : c)); return e; };
+    const W = 680, H = 540, cx = W / 2, cy = H / 2, R = 185, n = AXES.length;
+    const pt = (i, v) => { const a = -Math.PI / 2 + (i * 2 * Math.PI) / n; return [cx + Math.cos(a) * R * (v / 5), cy + Math.sin(a) * R * (v / 5)]; };
+    const poly = (vals) => AXES.map(([k], i) => pt(i, vals[k]).map((x) => x.toFixed(1)).join(',')).join(' ');
+    const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'radar', role: 'img', 'aria-label': 'Skill radar: your levels compared with the target role' });
+    for (let lv = 1; lv <= 5; lv++) svg.appendChild(el('polygon', { points: AXES.map((_, i) => pt(i, lv).join(',')).join(' '), class: 'rg' + (lv === 5 ? ' outer' : '') }));
+    AXES.forEach(([, label], i) => {
+      const [x, y] = pt(i, 5); svg.appendChild(el('line', { x1: cx, y1: cy, x2: x, y2: y, class: 'rs' }));
+      const [lx, ly] = pt(i, 5.75);
+      const anchor = Math.abs(lx - cx) < 8 ? 'middle' : lx > cx ? 'start' : 'end';
+      svg.appendChild(el('text', { x: lx, y: ly + 4, 'text-anchor': anchor, class: 'rl' }, label));
+    });
+    for (let lv = 1; lv <= 5; lv++) { const [, y] = pt(0, lv); svg.appendChild(el('text', { x: cx + 4, y: y - 2, class: 'rn' }, String(lv))); }
+    svg.appendChild(el('polygon', { points: poly(target), class: 'rtarget' }));
+    svg.appendChild(el('polygon', { points: poly(you), class: 'ryou' }));
+    AXES.forEach(([k], i) => { const [x, y] = pt(i, you[k]); svg.appendChild(el('circle', { cx: x, cy: y, r: 4, class: 'rdot' })); });
+    return svg;
+  }
+
+  function RoadmapScreen() {
+    const roleId = ROLES[S.settings.roadmapRole] ? S.settings.roadmapRole : 'aise';
+    const role = ROLES[roleId];
+    const you = myLevels();
+    const done = new Set(S.settings.roadmapDone || []);
+    const need = AXES.reduce((n, [k]) => n + role.t[k], 0);
+    const have = AXES.reduce((n, [k]) => n + Math.min(you[k], role.t[k]), 0);
+    const pct = Math.round((have / need) * 100);
+    const gaps = AXES.map(([k, l]) => ({ k, l, gap: role.t[k] - you[k] })).filter((g) => g.gap > 0).sort((a, b) => b.gap - a.gap).slice(0, 4);
+    const nextFor = (k) => ALL_ITEMS.filter(([id, , pts]) => !done.has(id) && pts[k]).slice(0, 2);
+    const sheet = Sheet(
+      h('div', { class: 'sh-head' }, h('h1', { class: 'hd' }, 'Roadmap'), h('span', { class: 'count', title: 'Milestones done' }, icon('check', 15), done.size + '/' + ALL_ITEMS.length)),
+      h('div', { style: 'font-weight:500;font-size:15px;color:#4d4734;margin-top:-4px' }, 'Career in AI cybersecurity. Tick what you\'ve done; the radar fills in.'),
+      h('div', { class: 'list', 'data-scroll': 'roadmap' },
+        STAGES.map((st) => [
+          h('div', { class: 'fold' }, st.name + `  (${st.items.filter(([id]) => done.has(id)).length}/${st.items.length})`),
+          st.items.map(([id, text, pts]) => h('label', { class: 'row' + (done.has(id) ? ' done' : ''), style: 'cursor:pointer' },
+            h('span'),
+            h('input', { type: 'checkbox', class: 'chk', checked: done.has(id), onchange: (e) => toggleMilestone(id, e.target.checked) }),
+            h('span', { class: 'nm', style: 'white-space:normal' }, text, Object.keys(pts).length ? h('span', { class: 'sub' }, Object.entries(pts).map(([k, v]) => '+' + v + ' ' + AXES.find((a) => a[0] === k)[1]).join(' · ')) : null),
+            h('span'), h('span'))),
+        ])),
+    );
+    const body = h('div', { class: 'scroll', style: 'flex:1;min-height:0;display:flex;flex-direction:column;gap:12px;padding-right:6px' },
+      h('div', { style: 'display:flex;flex-wrap:wrap;gap:4px' }, Object.entries(ROLES).map(([id, r]) => h('button', { class: 'seg', type: 'button', 'aria-pressed': String(id === roleId), onclick: () => saveSetting({ roadmapRole: id }) }, r.label))),
+      h('div', { style: 'display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start' },
+        h('div', { class: 'wcard card', style: 'flex:1 1 440px;max-width:680px;padding:14px 16px' },
+          h('div', { style: 'display:flex;align-items:baseline;gap:10px' }, h('h3', { class: 'hd', style: 'flex:1' }, role.label), h('span', { class: 'stamp', style: 'color:#4f6a2a' }, pct + '% ready')),
+          h('div', { class: 'prose', style: 'white-space:normal;margin:2px 0 4px' }, role.what),
+          Radar(you, role.t),
+          h('div', { class: 'rlegend' }, h('span', null, h('i', { class: 'lyou' }), 'You (from ticked milestones)'), h('span', null, h('i', { class: 'ltarget' }), 'Target for this role'))),
+        h('div', { class: 'wcard card', style: 'flex:0 1 290px;min-width:260px;max-width:420px;padding:14px 16px' },
+          h('h3', { class: 'hd' }, 'Biggest gaps'),
+          gaps.length ? gaps.map((g) => h('div', { style: 'margin:8px 0' },
+            h('div', { style: 'display:flex;gap:8px;align-items:center' }, h('b', { style: 'flex:1' }, g.l), h('span', { class: 'gapbar' }, h('span', { style: `width:${(you[g.k] / 5) * 100}%` }), h('em', { style: `left:${(role.t[g.k] / 5) * 100}%` })), h('span', { style: 'font-size:14px;color:#6b6655;width:44px;text-align:right' }, you[g.k] + ' / ' + role.t[g.k])),
+            nextFor(g.k).map(([id, text]) => h('label', { class: 'nextstep' }, h('input', { type: 'checkbox', class: 'chk', onchange: (e) => toggleMilestone(id, e.target.checked) }), text)))) :
+            h('div', { class: 'prose' }, 'You meet the target on every skill for this role. Pick a harder role, or start applying.'),
+          h('div', { class: 'help', style: 'color:#5d5848;margin-top:10px' }, 'Levels: 1 aware, 2 basics, 3 working, 4 strong, 5 expert. Targets are a rough guide, not a hiring rule.'))));
+    const panel = Panel([{ id: 'r', label: 'Skill radar' }], 'r', () => {}, null, body);
+    return [sheet, panel];
+  }
+
+  // =====================================================================
   // MAPS (Google Maps Embed API)
   // =====================================================================
   const MODES = [['driving', 'Drive'], ['transit', 'Transit'], ['walking', 'Walk'], ['bicycling', 'Bike']];
@@ -1829,7 +1963,7 @@
       ];
     } else {
       content = [
-        set('Version', 'Workspace 0.4.0'),
+        set('Version', 'Workspace 0.5.0'),
         h('div', { class: 'help', style: 'margin-top:10px' },
           h('div', { class: 'hd', style: 'font-size:18px;color:#ecebe4' }, 'What it can\'t do yet'),
           h('ul', null,
