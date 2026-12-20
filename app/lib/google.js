@@ -522,6 +522,10 @@ function trashThread(id) {
   return api(GM + '/threads/' + enc(id) + '/trash', { method: 'POST' });
 }
 
+function untrashThread(id) {
+  return api(GM + '/threads/' + enc(id) + '/untrash', { method: 'POST' });
+}
+
 function clean(v) {
   return String(v || '').replace(/[\r\n]+/g, ' ').trim();
 }
@@ -714,6 +718,6 @@ module.exports = {
   status, setClient, signIn, signOut, useAccount, withAccount,
   calendars, events, createEvent, updateEvent, respond, quickAdd, deleteEvent,
   taskLists, tasks, addTask, setTaskDone, deleteTask,
-  labels, unreadCount, threads, thread, attachment, modifyThread, trashThread, send, saveDraft, buildMime,
+  labels, unreadCount, threads, thread, attachment, modifyThread, trashThread, untrashThread, send, saveDraft, buildMime,
   drafts, draft, updateDraft, sendDraft, deleteDraft, ensureLabel, createLabel, signature, setSignature, filters, createFilter, deleteFilter,
 };

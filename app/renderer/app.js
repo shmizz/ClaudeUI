@@ -1286,11 +1286,12 @@
           h('div', { class: 'empty' }, 'Nothing scheduled or snoozed.')) :
       h('div', { class: 'list', 'data-scroll': 'mail-list-' + S.mail.label },
         S.mail.err ? Err(S.mail.err, () => loadMail(true)) : S.mail.items === null ? Loading() : [
-          items.length ? items.map((m) => h('div', { class: 'row tall' + (m.unread ? ' unread' : '') + (S.mail.sel === m.id ? ' sel' : ''), onclick: () => openThread(m) },
+          items.length ? items.map((m) => h('div', { class: 'row tall mcard' + (m.unread ? ' unread' : '') + (S.mail.sel === m.id ? ' sel' : ''), onclick: () => openThread(m) },
             m.unread ? h('span', { class: 'reddot' }) : h('span'),
             icon(m.draft ? 'save' : m.starred ? 'star' : 'mail', 16),
             h('span', { class: 'nm' }, (m.draft ? 'Draft to: ' + (nameOf(m.to) || '(nobody yet)') : S.mail.label === 'SENT' ? 'To: ' + nameOf(m.to) : nameOf(m.from)) + (m.count > 1 ? `  (${m.count})` : ''), h('span', { class: 'sub' }, decodeEntities(m.subject) + ' — ' + decodeEntities(m.snippet))),
-            h('span', { class: 'meta' }, fmtShort(new Date(m.date))), h('span'))) :
+            h('span', { class: 'meta' }, fmtShort(new Date(m.date))),
+            h('button', { class: 'arr mdel', type: 'button', title: m.draft ? 'Delete draft' : 'Move to trash', 'aria-label': m.draft ? 'Delete draft' : 'Move to trash', disabled: !!S.busy['del:' + m.id], onclick: (e) => { e.stopPropagation(); quickDelete(m); } }, icon('x', 14)))) :
             h('div', { class: 'empty' }, S.mail.q ? 'No mail matches.' : 'Nothing here.'),
           S.mail.next ? h('div', { style: 'padding:8px 0' }, h('button', { class: 'gbtn sm', type: 'button', disabled: S.mail.loading, onclick: () => loadMail(false, true) }, S.mail.loading ? h('span', { class: 'spin' }) : 'Load more')) : null,
         ]),
@@ -1399,6 +1400,27 @@
     S.compose = { ...blankCompose(), ...mail, html: mail.html, showCc: !!(mail.cc || mail.bcc) };
     S.mailTab = 'write';
     if (S.screen !== 'mail') go('mail'); else render();
+  }
+
+  // Quick delete from the list: trash a thread (Undo puts it back) or delete a draft.
+  function quickDelete(m) {
+    const label = S.mail.label;
+    busy('del:' + m.id, async () => {
+      if (m.draft) await call('mail:deleteDraft', m.draftId);
+      else await call('mail:trash', m.id);
+      const list = S.mail.items || [];
+      const at = list.findIndex((x) => x.id === m.id);
+      S.mail.items = list.filter((x) => x.id !== m.id);
+      if (S.mail.sel === m.id) { S.mail.sel = null; S.mail.thread = null; S.mail.open = null; }
+      if (m.draft) toast('Draft deleted.');
+      else toast('Moved to trash.', false, { label: 'Undo', run: () => {
+        call('mail:untrash', m.id).then(() => {
+          if (S.mail.label === label && S.mail.items && !S.mail.items.some((x) => x.id === m.id)) { S.mail.items.splice(Math.max(0, at), 0, m); render(); }
+          pollUnread();
+        }).catch((e) => toast(e.message, true));
+      } });
+      pollUnread();
+    });
   }
 
   function threadAction(kind, labelId) {

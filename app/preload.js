@@ -9,7 +9,7 @@ const names = [
   'google:status', 'google:setClient', 'google:signIn', 'google:signOut',
   'cal:calendars', 'cal:events', 'cal:create', 'cal:update', 'cal:respond', 'cal:quickAdd', 'cal:delete',
   'tasks:lists', 'tasks:list', 'tasks:add', 'tasks:done', 'tasks:delete',
-  'mail:labels', 'mail:unread', 'mail:threads', 'mail:thread', 'mail:modify', 'mail:trash', 'mail:pickFiles',
+  'mail:labels', 'mail:unread', 'mail:threads', 'mail:thread', 'mail:modify', 'mail:trash', 'mail:untrash', 'mail:pickFiles',
   'mail:send', 'mail:draft', 'mail:saveAttachment', 'mail:openAttachment', 'open:showItem',
   'maps:getKey', 'maps:setKey', 'notify',
   'google:use', 'mail:drafts', 'mail:getDraft', 'mail:deleteDraft', 'mail:createLabel', 'mail:signature', 'mail:setSignature',
