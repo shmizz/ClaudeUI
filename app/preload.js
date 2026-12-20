@@ -14,7 +14,7 @@ const names = [
   'maps:getKey', 'maps:setKey', 'notify',
   'google:use', 'mail:drafts', 'mail:getDraft', 'mail:deleteDraft', 'mail:createLabel', 'mail:signature', 'mail:setSignature',
   'mail:filters', 'mail:createFilter', 'mail:deleteFilter', 'mail:pollAll', 'mail:snooze',
-  'queue:list', 'queue:send', 'queue:cancel', 'win:badge',
+  'queue:list', 'queue:send', 'queue:cancel', 'win:badge', 'mail:view', 'clip:write',
 ];
 const api = {};
 for (const n of names) api[n] = call(n);

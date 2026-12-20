@@ -438,6 +438,13 @@ function b64decode(data) {
   return Buffer.from(String(data || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64');
 }
 
+// Decode a body using the charset it declares (many mails are not UTF-8).
+function decodeText(buf, headers) {
+  const m = /charset="?([\w.:-]+)"?/i.exec(header(headers, 'Content-Type'));
+  const cs = m ? m[1].toLowerCase() : 'utf-8';
+  try { return new TextDecoder(cs === 'us-ascii' ? 'windows-1252' : cs).decode(buf); } catch { return buf.toString('utf8'); }
+}
+
 function walk(part, fn) {
   if (!part) return;
   fn(part);
@@ -465,8 +472,8 @@ async function parseMessage(m) {
     if (p.filename && p.body && (p.body.attachmentId || p.body.data)) {
       if (cid && /^image\//.test(p.mimeType) && !/attachment/i.test(disp)) inline.push({ cid, part: p });
       else attachments.push({ id: p.body.attachmentId || '', partId: p.partId, name: p.filename, mimeType: p.mimeType, size: p.body.size || 0 });
-    } else if (p.mimeType === 'text/html' && p.body && p.body.data && !html) html = b64decode(p.body.data).toString('utf8');
-    else if (p.mimeType === 'text/plain' && p.body && p.body.data && !text) text = b64decode(p.body.data).toString('utf8');
+    } else if (p.mimeType === 'text/html' && p.body && p.body.data && !html) html = decodeText(b64decode(p.body.data), p.headers);
+    else if (p.mimeType === 'text/plain' && p.body && p.body.data && !text) text = decodeText(b64decode(p.body.data), p.headers);
     else if (cid && /^image\//.test(p.mimeType)) inline.push({ cid, part: p });
   });
   // Inline images (cid:) become data URLs, up to 8 MB in total.

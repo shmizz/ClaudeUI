@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, session, Notification, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, session, Notification, Tray, Menu, nativeImage, protocol, clipboard } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -13,6 +13,11 @@ let quitting = false;
 let trayHintShown = false;
 const startHidden = process.argv.includes('--hidden');
 const runs = new Map(); // chat id -> Run
+// Emails render from their own scheme so they get their own security policy
+// (full HTML, styles, fonts, images; never scripts) instead of the app's.
+protocol.registerSchemesAsPrivileged([{ scheme: 'mailview', privileges: { standard: true, secure: true } }]);
+const mailViews = new Map(); // token -> html
+const MAIL_CSP = "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline' https: http:; font-src https: http: data:; media-src https: data:; base-uri 'none'; form-action https:; frame-src 'none'; script-src 'none'";
 // The app was renamed from Gear Desk to Workspace: keep using the old data
 // folder so settings, chats and Google sign-ins carry over.
 if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', path.join(app.getPath('appData'), 'Gear Desk'));
@@ -376,6 +381,13 @@ handle('mail:saveAttachment', async (msgId, attId, name) => {
   saved.add(r.filePath);
   return r.filePath;
 });
+handle('mail:view', (html) => {
+  const token = crypto.randomBytes(16).toString('hex');
+  mailViews.set(token, String(html || ''));
+  while (mailViews.size > 30) mailViews.delete(mailViews.keys().next().value);
+  return 'mailview://' + token + '/';
+});
+handle('clip:write', (text) => { clipboard.writeText(String(text || '').slice(0, 200)); return true; });
 handle('mail:openAttachment', async (msgId, attId, name) => {
   name = safeName(name);
   if (!SAFE_OPEN.test(name)) throw new Error('For safety this file type is only saved, not opened. Use Save.');
@@ -420,6 +432,12 @@ if (!app.requestSingleInstanceLock()) {
     if (app.isPackaged) { try { app.setLoginItemSettings({ openAtLogin: !!settings().startWithWindows, args: ['--hidden'] }); } catch {} }
     // Block every permission request (camera, mic, notifications...) from page content.
     session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+    protocol.handle('mailview', (req) => {
+      const token = new URL(req.url).hostname;
+      const html = mailViews.get(token);
+      if (html == null) return new Response('Not found', { status: 404 });
+      return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': MAIL_CSP, 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' } });
+    });
     createWindow();
     createTray();
     scheduleQueue();

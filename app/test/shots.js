@@ -13,7 +13,7 @@ const path = require('path');
     await p.addInitScript({ path: path.join(__dirname, 'mock-desk.js') });
     await p.goto('file://' + path.join(__dirname, '..', 'renderer', 'index.html'));
     await p.waitForTimeout(600);
-    if (extra === 'mail' || extra === 'compose') { await p.click('.row.tall >> nth=1'); await p.waitForTimeout(600); }
+    if (extra === 'mail' || extra === 'compose') { await p.click('.mcard >> nth=1'); await p.waitForTimeout(600); }
     if (extra === 'compose') { await p.click('text=Forward'); await p.waitForTimeout(300); }
     if (extra === 'event') { await p.click('.wk-ev >> text=Standup'); await p.waitForTimeout(300); }
     if (extra === 'edit') { await p.click('.wk-ev >> text=Standup'); await p.waitForTimeout(200); await p.click('button:has-text("Edit")'); await p.waitForTimeout(300); }

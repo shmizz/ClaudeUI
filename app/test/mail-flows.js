@@ -83,6 +83,16 @@ const assert = (c, m) => { if (!c) { console.log('FAIL:', m); process.exitCode =
   assert(sn.length === 1 && new Date(sn[0].at).getDay() === 1, 'snooze next week = Monday');
   await p.keyboard.press('j');
   await p.waitForTimeout(400);
+  assert(await p.locator('.codechip').count() === 0, 'no code chip on a normal email');
+  await p.click('.msgrow >> nth=0');
+  await p.waitForTimeout(200);
+  assert(await p.locator('.codechip b').innerText() === '482913', 'verification code found');
+  await p.click('.codechip');
+  await p.waitForTimeout(200);
+  assert((await calls(p, 'clip'))[0] === '482913', 'code copied');
+  await p.screenshot({ path: path.join(out, 'code-chip.png') });
+  await p.click('.msgrow >> nth=2');
+  await p.waitForTimeout(200);
   await p.keyboard.press('r');
   await p.waitForTimeout(300);
   assert((await p.locator('#c-subj').inputValue()).startsWith('Re:'), 'R starts a reply');
@@ -94,7 +104,7 @@ const assert = (c, m) => { if (!c) { console.log('FAIL:', m); process.exitCode =
   p = await open('mail');
   await p.click('.mode:has-text("Drafts")');
   await p.waitForTimeout(400);
-  await p.click('.row.tall >> nth=0');
+  await p.click('.mcard >> nth=0');
   await p.waitForTimeout(400);
   const dh = await p.locator('#c-editor').innerHTML();
   assert(dh.includes('<b>drive</b>') && !/script|javascript|onerror/i.test(dh), 'draft opens, unsafe HTML removed: ' + dh);
