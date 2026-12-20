@@ -84,6 +84,10 @@ const assert = (c, m) => { if (!c) { console.log('FAIL:', m); process.exitCode =
   await p.keyboard.press('j');
   await p.waitForTimeout(400);
   assert(await p.locator('.codechip').count() === 0, 'no code chip on a normal email');
+  assert(await p.locator('.imgbar').count() === 1, 'remote images hidden with a Show images bar');
+  await p.click('.imgbar button:has-text("Show images")');
+  await p.waitForTimeout(200);
+  assert(await p.locator('.imgbar').count() === 0, 'Show images removes the bar');
   await p.click('.msgrow >> nth=0');
   await p.waitForTimeout(200);
   assert(await p.locator('.codechip b').innerText() === '482913', 'verification code found');

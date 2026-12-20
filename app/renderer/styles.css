@@ -339,3 +339,4 @@ select.field{cursor:pointer}
 .codechip{display:inline-flex;align-items:center;gap:8px;padding:4px 10px;background:#fff6d8;border:1px solid #8a6d1e;border-radius:3px;cursor:pointer;font:600 15px 'Barlow Condensed',sans-serif;color:#3a2c08}
 .codechip b{font:700 20px/1 Consolas,'Courier New',monospace;letter-spacing:2px;color:#111}
 .codechip:hover{background:#fff}
+.imgbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;padding:6px 10px;background:rgba(90,80,50,.12);border:1px dashed #8d8468;font-weight:500;font-size:15px;color:#3a352a}

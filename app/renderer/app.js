@@ -215,14 +215,15 @@
     const want = {};
     const mail = document.getElementById('mail-slot');
     if (mail && S.mail.open) {
-      want['mail-slot'] = floatFrame('mail-slot', S.mail.open.id, (el) => {
+      const remote = imagesAllowed(S.mail.open);
+      want['mail-slot'] = floatFrame('mail-slot', S.mail.open.id + (remote ? ':img' : ''), (el) => {
         // Full HTML email in its own origin and security policy; scripts never run.
         el.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox allow-forms');
         el.setAttribute('title', 'Email body');
         el.removeAttribute('srcdoc');
         el.src = 'about:blank';
         const want = S.mail.open.id;
-        call('mail:view', mailDoc(S.mail.open)).then((url) => { if (S.mail.open && S.mail.open.id === want) el.src = url; }).catch(() => { el.srcdoc = mailDoc(S.mail.open); });
+        call('mail:view', mailDoc(S.mail.open), remote).then((url) => { if (S.mail.open && S.mail.open.id === want) el.src = url; }).catch(() => { el.srcdoc = mailDoc(remote ? S.mail.open : { ...S.mail.open, html: '', text: S.mail.open.text || htmlToText(S.mail.open.html) }); });
       });
     }
     const map = document.getElementById('map-slot');
@@ -1265,6 +1266,10 @@
     return '<!doctype html><html><head>' + base + '<style>body{font:14px/1.5 "Segoe UI",system-ui,sans-serif;color:#222}pre{white-space:pre-wrap;font:inherit}</style></head><body><pre>' + escText(msg.text).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1">$1</a>') + '</pre></body></html>';
   }
 
+  // Remote images: hidden until asked, per message or per sender.
+  const hasRemote = (msg) => !!msg.html && /(?:src|background|srcset)\s*=\s*["']?\s*(?:https?:)?\/\/|url\(\s*["']?\s*(?:https?:)?\/\/|<link[^>]+href\s*=\s*["']?\s*(?:https?:)?\/\//i.test(msg.html);
+  const imagesAllowed = (msg) => !!msg && ((S.mail.showImages && S.mail.showImages.has(msg.id)) || (S.settings.imagesFrom || []).includes(addrOf(msg.from).toLowerCase()));
+
   // Verification / sign-in codes: find them so they can be copied in one click.
   function findCodes(msg) {
     const text = ((msg.subject || '') + '\n' + (msg.text || htmlToText(msg.html))).slice(0, 6000);
@@ -1384,6 +1389,9 @@
       m.attachments.length ? h('div', { class: 'atts' }, m.attachments.map((a) => h('div', { class: 'att' }, icon('clip', 14), h('span', { class: 'an', title: a.name }, a.name), h('span', { class: 'as' }, fmtSize(a.size)),
         h('button', { class: 'gbtn sm', type: 'button', onclick: () => openAtt(m, a) }, 'Open'),
         h('button', { class: 'gbtn sm', type: 'button', onclick: () => saveAtt(m, a) }, icon('save', 13), 'Save')))) : null,
+      hasRemote(m) && !imagesAllowed(m) ? h('div', { class: 'imgbar' }, icon('x', 13), 'Images are hidden so the sender can\'t track when you open this.',
+        h('button', { class: 'gbtn sm', type: 'button', onclick: () => { S.mail.showImages = new Set([...(S.mail.showImages || []), m.id]); render(); } }, 'Show images'),
+        h('button', { class: 'gbtn sm', type: 'button', onclick: () => { const a = addrOf(m.from).toLowerCase(); saveSetting({ imagesFrom: [...new Set([...(S.settings.imagesFrom || []), a])] }); toast('Images from ' + a + ' will always show.'); } }, 'Always from this sender')) : null,
       findCodes(m).length ? h('div', { class: 'codes' }, findCodes(m).map((c) => h('button', { class: 'codechip', type: 'button', title: 'Copy code', onclick: () => call('clip:write', c.replace(/[- ]/g, '')).then(() => toast('Copied ' + c)).catch((e) => toast(e.message, true)) }, h('span', null, 'Code'), h('b', null, c), icon('save', 13), 'Copy'))) : null,
       h('div', { id: 'mail-slot', class: 'mailframe' }));
   }
@@ -2011,7 +2019,7 @@
       ];
     } else {
       content = [
-        set('Version', 'Workspace 0.5.1'),
+        set('Version', 'Workspace 0.5.3'),
         h('div', { class: 'help', style: 'margin-top:10px' },
           h('div', { class: 'hd', style: 'font-size:18px;color:#ecebe4' }, 'What it can\'t do yet'),
           h('ul', null,
@@ -2117,6 +2125,8 @@
         h('div', { style: 'display:flex;gap:6px;margin-top:6px;align-items:center' },
           h('button', { class: 'gbtn sm', type: 'button', disabled: S.busy.sig, onclick: saveSignature }, 'Save to Gmail'),
           h('span', { class: 'help' }, 'Added to new emails, replies and forwards. Saved in Gmail, so it\'s used on gmail.com too.')))),
+      set('Images', h('div', null, 'Hidden until you press Show images (stops tracking pixels). ',
+        (S.settings.imagesFrom || []).length ? h('span', null, `Always shown from ${(S.settings.imagesFrom || []).length} sender(s). `, h('button', { class: 'gbtn sm', type: 'button', onclick: () => saveSetting({ imagesFrom: [] }) }, 'Reset')) : null)),
       set('Undo send', segs([[0, 'Off'], [5, '5 s'], [10, '10 s'], [20, '20 s'], [30, '30 s']], Number(S.settings.undoSeconds), (v) => saveSetting({ undoSeconds: v })), h('div', { class: 'help', style: 'margin-top:4px' }, 'How long you have to press Undo after Send.')),
       h('div', { class: 'hd', style: 'font-size:18px;color:#ecebe4;margin:16px 0 6px' }, 'Filters'),
       S.filters === null ? Loading() : S.filters.length ? h('div', { style: 'display:flex;flex-direction:column;gap:6px' }, S.filters.map((x) => {

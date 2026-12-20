@@ -17,7 +17,10 @@ const runs = new Map(); // chat id -> Run
 // (full HTML, styles, fonts, images; never scripts) instead of the app's.
 protocol.registerSchemesAsPrivileged([{ scheme: 'mailview', privileges: { standard: true, secure: true } }]);
 const mailViews = new Map(); // token -> html
-const MAIL_CSP = "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline' https: http:; font-src https: http: data:; media-src https: data:; base-uri 'none'; form-action https:; frame-src 'none'; script-src 'none'";
+// Remote content (images, linked styles, fonts) is blocked until the user
+// asks for it: senders use it to track opens and IP addresses.
+const MAIL_CSP_REMOTE = "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline' https: http:; font-src https: http: data:; media-src https: data:; base-uri 'none'; form-action https:; frame-src 'none'; script-src 'none'";
+const MAIL_CSP_LOCAL = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; media-src data:; base-uri 'none'; form-action https:; frame-src 'none'; script-src 'none'";
 // The app was renamed from Gear Desk to Workspace: keep using the old data
 // folder so settings, chats and Google sign-ins carry over.
 if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', path.join(app.getPath('appData'), 'Gear Desk'));
@@ -43,6 +46,7 @@ const DEFAULT_SETTINGS = {
   undoSeconds: 10,
   roadmapRole: 'aise',
   roadmapDone: [],
+  imagesFrom: [],
 };
 
 function settings() {
@@ -381,9 +385,9 @@ handle('mail:saveAttachment', async (msgId, attId, name) => {
   saved.add(r.filePath);
   return r.filePath;
 });
-handle('mail:view', (html) => {
+handle('mail:view', (html, remote) => {
   const token = crypto.randomBytes(16).toString('hex');
-  mailViews.set(token, String(html || ''));
+  mailViews.set(token, { html: String(html || ''), remote: remote === true });
   while (mailViews.size > 30) mailViews.delete(mailViews.keys().next().value);
   return 'mailview://' + token + '/';
 });
@@ -434,9 +438,9 @@ if (!app.requestSingleInstanceLock()) {
     session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
     protocol.handle('mailview', (req) => {
       const token = new URL(req.url).hostname;
-      const html = mailViews.get(token);
-      if (html == null) return new Response('Not found', { status: 404 });
-      return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': MAIL_CSP, 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' } });
+      const v = mailViews.get(token);
+      if (!v) return new Response('Not found', { status: 404 });
+      return new Response(v.html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': v.remote ? MAIL_CSP_REMOTE : MAIL_CSP_LOCAL, 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' } });
     });
     createWindow();
     createTray();
