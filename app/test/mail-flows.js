@@ -138,6 +138,33 @@ const assert = (c, m) => { if (!c) { console.log('FAIL:', m); process.exitCode =
   const polls = await p.evaluate(() => window.__calls.length);
   await p.close();
 
+  // 4c. Inbox categories
+  p = await open('mail');
+  let th = await calls(p, 'threads');
+  assert(th[0].q === 'category:primary', 'inbox opens on Primary');
+  assert(/Promotions37/.test((await p.locator('.cattabs').innerText()).replace(/\s/g, '')), 'promotions unread count on its tab');
+  await p.click('.cattab:has-text("Promotions")');
+  await p.waitForTimeout(300);
+  th = await calls(p, 'threads');
+  assert(th[th.length - 1].q === 'category:promotions', 'Promotions tab loads promotions');
+  await p.screenshot({ path: path.join(out, 'categories.png') });
+  await p.click('.cattools button:has-text("Archive all")');
+  await p.click('.cattools button:has-text("Archive all")');
+  await p.waitForTimeout(300);
+  bk = await calls(p, 'bulk');
+  assert(bk[0][0] === 'archive' && bk[0][1].label === 'INBOX' && bk[0][1].q === 'category:promotions', 'archive all promotions in one server-side run');
+  await p.click('.cattools button:has-text("Skip the inbox")');
+  await p.click('.cattools button:has-text("Skip the inbox")');
+  await p.waitForTimeout(300);
+  const fl = await calls(p, 'filter');
+  assert(fl[0] && fl[0].query === 'category:promotions' && fl[0].archive === true, 'auto-archive filter for promotions');
+  await p.fill('#mail-q', 'sale');
+  await p.press('#mail-q', 'Enter');
+  await p.waitForTimeout(300);
+  th = await calls(p, 'threads');
+  assert(th[th.length - 1].q === 'category:promotions sale', 'search stays inside the tab');
+  await p.close();
+
   // 5. Drafts: open, sanitize, save
   p = await open('mail');
   await p.click('.mode:has-text("Drafts")');

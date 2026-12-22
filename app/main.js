@@ -10,7 +10,6 @@ const claude = require('./lib/claude');
 let win = null;
 let tray = null;
 let quitting = false;
-let trayHintShown = false;
 const startHidden = process.argv.includes('--hidden');
 const runs = new Map(); // chat id -> Run
 // Emails render from their own scheme so they get their own security policy
@@ -47,6 +46,7 @@ const DEFAULT_SETTINGS = {
   roadmapRole: 'aise',
   roadmapDone: [],
   imagesFrom: [],
+  mailCategories: true,
 };
 
 function settings() {
@@ -86,10 +86,6 @@ function createWindow() {
     if (!quitting && settings().trayOnClose) {
       e.preventDefault();
       win.hide();
-      if (!trayHintShown && Notification.isSupported()) {
-        trayHintShown = true;
-        new Notification({ title: 'Workspace is still running', body: 'It keeps checking mail in the tray. Right-click the tray icon to quit.', icon: path.join(__dirname, 'build', 'icon.png') }).show();
-      }
     }
   });
   win.on('maximize', () => win.webContents.send('win:state', { maximized: true }));
@@ -214,6 +210,7 @@ handle('mail:trash', (id) => google.trashThread(id));
 handle('mail:untrash', (id) => google.untrashThread(id));
 handle('mail:bulk', (action, target) => google.bulk(action, target));
 handle('mail:count', (target) => google.countMatching(target));
+handle('mail:catCounts', () => google.categoryCounts());
 handle('mail:pickFiles', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], title: 'Attach files' });
   if (r.canceled) return [];
@@ -262,6 +259,11 @@ handle('mail:pollAll', async () => {
   for (const email of google.status().accounts) {
     try {
       out[email] = await google.withAccount(email, async () => {
+        if (settings().mailCategories !== false) {
+          // Promotions, Social and Forums don't badge or notify.
+          const r = await google.threads({ label: 'INBOX', q: 'is:unread ' + google.IMPORTANT_Q });
+          return { count: Math.max(r.estimate, r.items.length), items: r.items };
+        }
         const [count, r] = await Promise.all([google.unreadCount(), google.threads({ label: 'INBOX', q: 'is:unread' })]);
         return { count, items: r.items };
       });
@@ -425,12 +427,27 @@ handle('notify', ({ title, body, route }) => {
   return true;
 });
 
+// Windows names a notification's app from a Start Menu shortcut carrying the
+// app's AppUserModelID; without one it shows the exe's built-in name
+// ("Electron"). Keep a Start Menu shortcut pointing at this exe.
+function ensureStartShortcut() {
+  if (!app.isPackaged) return;
+  try {
+    const lnk = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Workspace.lnk');
+    const ico = path.join(process.resourcesPath, 'icon.ico');
+    const want = { target: process.execPath, appUserModelId: 'local.geardesk.app', description: 'Workspace', icon: fs.existsSync(ico) ? ico : process.execPath, iconIndex: 0 };
+    let cur = null;
+    try { cur = shell.readShortcutLink(lnk); } catch {}
+    if (!cur || cur.target !== want.target || cur.appUserModelId !== want.appUserModelId || cur.icon !== want.icon) shell.writeShortcutLink(lnk, cur ? 'replace' : 'create', want);
+  } catch {}
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => showWindow());
   app.whenReady().then(() => {
-    if (process.platform === 'win32') app.setAppUserModelId('local.geardesk.app');
+    if (process.platform === 'win32') { app.setAppUserModelId('local.geardesk.app'); ensureStartShortcut(); }
     // Launch on startup (default on; Settings > Tray and startup turns it off).
     // Re-registered each run so it points at this copy of the exe.
     const st = store.read('settings', {});

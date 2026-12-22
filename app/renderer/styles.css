@@ -346,3 +346,9 @@ select.field{cursor:pointer}
 .bulkbar .slink.strong{font-weight:700;color:#7a3d0c}
 .row.mcard .mpick{margin:0}
 .row.mcard.picked{background:rgba(181,104,32,.16)}
+.cattabs{display:flex;gap:2px;flex-wrap:wrap;margin-top:6px;border-bottom:2px solid rgba(60,50,30,.35)}
+.cattab{background:none;border:0;padding:4px 8px 3px;font:600 16px 'Barlow Condensed',sans-serif;color:#5d5848;cursor:pointer;border-bottom:3px solid transparent;margin-bottom:-2px;display:inline-flex;align-items:center;gap:5px}
+.cattab:hover{color:#2a2618}
+.cattab[aria-selected="true"]{color:#1d1a10;border-bottom-color:#7a3d0c}
+.cattab .cn{background:#7a3d0c;color:#fff6d8;font-size:12px;padding:0 5px;border-radius:8px;line-height:16px}
+.cattools{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px;padding:6px 8px;background:rgba(90,80,50,.12);border:1px dashed #8d8468;font-size:14px;font-weight:500;color:#3a352a}

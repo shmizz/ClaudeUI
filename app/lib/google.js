@@ -422,6 +422,19 @@ async function labels() {
     .sort((a, b) => (b.system - a.system) || a.name.localeCompare(b.name));
 }
 
+// Unread conversations in the inbox per Gmail category (Primary, Promotions...).
+const CATS = ['primary', 'updates', 'promotions', 'social', 'forums'];
+async function categoryCounts() {
+  const out = {};
+  await Promise.all(CATS.map(async (c) => {
+    const r = await api(GM + '/threads', { query: { labelIds: 'INBOX', q: 'is:unread category:' + c, maxResults: 1 } });
+    out[c] = r.resultSizeEstimate || 0;
+  }));
+  return out;
+}
+// What counts as "important" for the badge and notifications when the inbox is split by category.
+const IMPORTANT_Q = '-category:promotions -category:social -category:forums';
+
 async function unreadCount() {
   const l = await api(GM + '/labels/INBOX');
   return l.threadsUnread || 0;
@@ -457,7 +470,7 @@ async function threads({ label = 'INBOX', q = '', pageToken } = {}) {
       msgIds: msgs.map((m) => m.id),
     };
   });
-  return { items, nextPageToken: r.nextPageToken || null };
+  return { items, nextPageToken: r.nextPageToken || null, estimate: r.resultSizeEstimate || 0 };
 }
 
 function b64decode(data) {
@@ -793,5 +806,5 @@ module.exports = {
   calendars, events, createEvent, updateEvent, respond, quickAdd, deleteEvent,
   taskLists, tasks, addTask, setTaskDone, deleteTask,
   labels, unreadCount, threads, thread, attachment, modifyThread, trashThread, untrashThread, send, saveDraft, buildMime,
-  bulk, countMatching, drafts, draft, updateDraft, sendDraft, deleteDraft, ensureLabel, createLabel, signature, setSignature, filters, createFilter, deleteFilter,
+  bulk, countMatching, categoryCounts, IMPORTANT_Q, drafts, draft, updateDraft, sendDraft, deleteDraft, ensureLabel, createLabel, signature, setSignature, filters, createFilter, deleteFilter,
 };

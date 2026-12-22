@@ -414,6 +414,14 @@
     S.tasks.loading = false; render();
   }
 
+  // Inbox split by Gmail category (Primary, Updates, Promotions, Social, Forums).
+  const catsOn = () => S.settings.mailCategories !== false && S.mail.label === 'INBOX';
+  const mailQ = () => [catsOn() && (S.mail.cat || 'primary') !== 'all' ? 'category:' + (S.mail.cat || 'primary') : '', S.mail.q].filter(Boolean).join(' ');
+  async function loadCatCounts() {
+    if (!catsOn()) return;
+    try { S.mail.catCounts = await call('mail:catCounts'); render(); } catch {}
+  }
+
   async function loadMail(force, more) {
     if (!S.google.connected || S.mail.loading) return;
     if (!force && !more && S.mail.items && Date.now() - S.mail.loadedAt < 60000) return;
@@ -421,7 +429,8 @@
     try {
       if (!S.mail.labels) S.mail.labels = await call('mail:labels').catch(() => null);
       const page = more ? S.mail.next : undefined;
-      const r = S.mail.label === 'DRAFT' && !S.mail.q ? await call('mail:drafts', { pageToken: page }) : await call('mail:threads', { label: S.mail.label, q: S.mail.q, pageToken: page });
+      const r = S.mail.label === 'DRAFT' && !S.mail.q ? await call('mail:drafts', { pageToken: page }) : await call('mail:threads', { label: S.mail.label, q: mailQ(), pageToken: page });
+      if (!more && catsOn()) loadCatCounts();
       S.mail.items = more ? [...(S.mail.items || []), ...r.items] : r.items;
       S.mail.next = r.nextPageToken;
       S.mail.loadedAt = Date.now();
@@ -1322,6 +1331,8 @@
           h('span', { class: 'nm' }, (q.kind === 'snooze' ? 'Snoozed: ' : 'Send: ') + (q.subject || '(no subject)'), h('span', { class: 'sub' }, (q.kind === 'snooze' ? 'Back in inbox ' : 'Goes ') + fmtWhen(q.at) + (q.to ? ' · to ' + q.to : '') + (S.google.accounts.length > 1 ? ' · ' + q.account : '') + (q.error ? ' · failed: ' + q.error : ''))),
           h('button', { class: 'gbtn sm', type: 'button', onclick: () => cancelQueued(q) }, q.kind === 'snooze' ? 'Unsnooze' : 'Cancel'), h('span'))) :
           h('div', { class: 'empty' }, 'Nothing scheduled or snoozed.')) :
+      catsOn() && !inQueue ? CatTabs() : null,
+      catsOn() && !inQueue && ['promotions', 'social', 'forums'].includes(S.mail.cat) ? CatTools() : null,
       !inQueue && items.length ? BulkBar(items) : null,
       h('div', { class: 'list', 'data-scroll': 'mail-list-' + S.mail.label },
         S.mail.err ? Err(S.mail.err, () => loadMail(true)) : S.mail.items === null ? Loading() : [
@@ -1445,6 +1456,36 @@
     if (S.screen !== 'mail') go('mail'); else render();
   }
 
+  const CAT_LABELS = [['primary', 'Primary'], ['updates', 'Updates'], ['promotions', 'Promotions'], ['social', 'Social'], ['forums', 'Forums'], ['all', 'All']];
+  function setCat(c) {
+    S.mail.cat = c; selIds().clear(); S.mail.selAll = false;
+    S.mail.items = null; S.mail.next = null; S.mail.sel = null; S.mail.thread = null; S.mail.open = null;
+    loadMail(true); render();
+  }
+  function CatTabs() {
+    const cur = S.mail.cat || 'primary';
+    const n = S.mail.catCounts || {};
+    return h('div', { class: 'cattabs', role: 'tablist', 'aria-label': 'Inbox categories' }, CAT_LABELS.map(([id, label]) =>
+      h('button', { class: 'cattab', role: 'tab', type: 'button', 'aria-selected': String(cur === id), onclick: () => setCat(id) }, label, n[id] ? h('span', { class: 'cn' }, n[id] > 99 ? '99+' : n[id]) : null)));
+  }
+  function CatTools() {
+    const c = S.mail.cat;
+    const name = (CAT_LABELS.find((x) => x[0] === c) || [])[1];
+    return h('div', { class: 'cattools' },
+      h('span', null, `${name} stay out of Primary, don't notify you and don't count as unread.`),
+      h('button', { class: 'gbtn sm', type: 'button', disabled: !!S.busy.bulk, onclick: () => { S.mail.selAll = true; runBulk('read'); } }, 'Mark all read'),
+      h('button', { class: 'gbtn sm', type: 'button', disabled: !!S.busy.bulk, onclick: () => { S.mail.selAll = true; runBulk('archive'); } }, 'Archive all'),
+      h('button', { class: 'gbtn sm', type: 'button', disabled: !!S.busy.autoflt, onclick: () => autoArchiveCat(c, name) }, `Skip the inbox for ${name.toLowerCase()} from now on`));
+  }
+  function autoArchiveCat(c, name) {
+    if (!confirmInline('autoflt' + c)) return;
+    busy('autoflt', async () => {
+      await call('mail:createFilter', { query: 'category:' + c, archive: true });
+      S.filters = null;
+      toast(`Done. New ${name.toLowerCase()} now skip your inbox (still searchable, and in All Mail). Undo it in Settings > Mail > Filters.`, false, null, 9000);
+    });
+  }
+
   // ---------- multi-select and bulk actions (Gmail batchModify) ----------
   const selIds = () => S.mail.selIds || (S.mail.selIds = new Set());
   let lastPick = -1;
@@ -1478,7 +1519,7 @@
   }
   function selectAllMatching() {
     S.mail.selAll = true; S.mail.matchCount = 0; render();
-    call('mail:count', { label: S.mail.label, q: S.mail.q || undefined }).then((r) => { S.mail.matchCount = r.count; S.mail.matchExact = r.exact; render(); }).catch(() => {});
+    call('mail:count', { label: S.mail.label, q: mailQ() || undefined }).then((r) => { S.mail.matchCount = r.count; S.mail.matchExact = r.exact; render(); }).catch(() => {});
   }
   function runBulk(action) {
     const items = S.mail.items || [];
@@ -1489,7 +1530,7 @@
     if (all && !confirmInline('bulk' + action)) return;
     const label = S.mail.label;
     busy('bulk', async () => {
-      const target = all ? { label, q: S.mail.q || undefined } : { ids: picked.flatMap((m) => m.msgIds || []) };
+      const target = all ? { label, q: mailQ() || undefined } : { ids: picked.flatMap((m) => m.msgIds || []) };
       const r = await call('mail:bulk', action, target);
       const leaves = typeof LEAVES[action] === 'function' ? LEAVES[action](label) : !!LEAVES[action];
       const pickedIds = new Set(picked.map((m) => m.id));
@@ -2090,7 +2131,7 @@
       ];
     } else {
       content = [
-        set('Version', 'Workspace 0.5.4'),
+        set('Version', 'Workspace 0.5.5'),
         h('div', { class: 'help', style: 'margin-top:10px' },
           h('div', { class: 'hd', style: 'font-size:18px;color:#ecebe4' }, 'What it can\'t do yet'),
           h('ul', null,
@@ -2196,6 +2237,7 @@
         h('div', { style: 'display:flex;gap:6px;margin-top:6px;align-items:center' },
           h('button', { class: 'gbtn sm', type: 'button', disabled: S.busy.sig, onclick: saveSignature }, 'Save to Gmail'),
           h('span', { class: 'help' }, 'Added to new emails, replies and forwards. Saved in Gmail, so it\'s used on gmail.com too.')))),
+      h('label', { class: 'set', style: 'cursor:pointer' }, h('span', { class: 'k' }, 'Split the inbox into Primary, Updates, Promotions, Social, Forums'), h('input', { class: 'chk', type: 'checkbox', checked: S.settings.mailCategories !== false, onchange: (e) => { saveSetting({ mailCategories: e.target.checked }); S.mail.items = null; S.mail.cat = 'primary'; pollUnread(); } })),
       set('Images', h('div', null, 'Hidden until you press Show images (stops tracking pixels). ',
         (S.settings.imagesFrom || []).length ? h('span', null, `Always shown from ${(S.settings.imagesFrom || []).length} sender(s). `, h('button', { class: 'gbtn sm', type: 'button', onclick: () => saveSetting({ imagesFrom: [] }) }, 'Reset')) : null)),
       set('Undo send', segs([[0, 'Off'], [5, '5 s'], [10, '10 s'], [20, '20 s'], [30, '30 s']], Number(S.settings.undoSeconds), (v) => saveSetting({ undoSeconds: v })), h('div', { class: 'help', style: 'margin-top:4px' }, 'How long you have to press Undo after Send.')),
